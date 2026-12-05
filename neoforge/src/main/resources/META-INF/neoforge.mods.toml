@@ -1,0 +1,43 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "MIT"
+
+[[mods]]
+modId = "staffcore"
+version = "${version}"
+displayName = "StaffCore"
+authors = "hs1n"
+description = '''
+Server-side staff management, moderation panels, Demorgan void dimension, Pacifist mode, and audit logging.
+'''
+
+[[mixins]]
+config = "staffcore.mixins.json"
+
+[[dependencies.staffcore]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.staffcore]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.staffcore]]
+modId = "architectury"
+type = "required"
+versionRange = "[13.0,)"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.staffcore]]
+modId = "heynightlib"
+type = "required"
+versionRange = "[1.0.0,)"
+ordering = "AFTER"
+side = "BOTH"

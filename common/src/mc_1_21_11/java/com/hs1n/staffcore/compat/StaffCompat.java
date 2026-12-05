@@ -1,0 +1,246 @@
+package com.hs1n.staffcore.compat;
+
+import dev.architectury.event.events.common.BlockEvent;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.Permission;
+import net.minecraft.server.permissions.PermissionLevel;
+import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.NeutralMob;
+import net.minecraft.world.entity.PositionMoveRotation;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.LevelData;
+
+import java.util.Optional;
+import java.util.Set;
+
+public final class StaffCompat {
+    private StaffCompat() {
+    }
+
+    public static boolean hasOpLevel(CommandSourceStack source, int opLevel) {
+        if (source == null) {
+            return false;
+        }
+        if (opLevel <= 0) {
+            return true;
+        }
+        PermissionLevel level = PermissionLevel.byId(Math.min(opLevel, PermissionLevel.OWNERS.id()));
+        return source.permissions().hasPermission(new Permission.HasCommandLevel(level));
+    }
+
+    public static ServerLevel getServerLevel(ServerPlayer player) {
+        return player.level();
+    }
+
+    public static MinecraftServer getServer(ServerPlayer player) {
+        return player.level().getServer();
+    }
+
+    public static String getPlayerName(ServerPlayer player) {
+        return player.getScoreboardName();
+    }
+
+    public static void teleportPlayer(ServerPlayer player, ServerLevel level, double x, double y, double z, float yRot, float xRot) {
+        player.teleportTo(level, x, y, z, Set.of(), yRot, xRot, true);
+    }
+
+    public static void teleportToRespawnOrWorldSpawn(ServerPlayer player) {
+        MinecraftServer server = getServer(player);
+        ServerPlayer.RespawnConfig respawnConfig = player.getRespawnConfig();
+        if (respawnConfig != null && respawnConfig.respawnData() != null) {
+            LevelData.RespawnData data = respawnConfig.respawnData();
+            ServerLevel targetLevel = server.getLevel(data.dimension());
+            if (targetLevel != null) {
+                BlockPos pos = data.pos();
+                teleportPlayer(player, targetLevel, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, data.yaw(), data.pitch());
+                return;
+            }
+        }
+        ServerLevel overworld = server.overworld();
+        LevelData.RespawnData spawn = overworld.getRespawnData();
+        BlockPos pos = spawn.pos();
+        teleportPlayer(player, overworld, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, spawn.yaw(), spawn.pitch());
+    }
+
+    public static ResourceKey<Level> dimensionKey(String namespace, String path) {
+        return ResourceKey.create(Registries.DIMENSION, Identifier.fromNamespaceAndPath(namespace, path));
+    }
+
+    public static String dimensionToString(ResourceKey<Level> dimension) {
+        return dimension.identifier().toString();
+    }
+
+    public static ResourceKey<Level> parseDimension(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Level.OVERWORLD;
+        }
+        Identifier id = Identifier.tryParse(raw);
+        return id == null ? Level.OVERWORLD : ResourceKey.create(Registries.DIMENSION, id);
+    }
+
+    public static int getSelectedSlot(Inventory inventory) {
+        return inventory.getSelectedSlot();
+    }
+
+    public static void setSelectedSlot(Inventory inventory, int slot) {
+        inventory.setSelectedSlot(Math.max(0, Math.min(8, slot)));
+    }
+
+    public static ClientboundPlayerInfoUpdatePacket.Entry copyEntryWithDisplayName(
+            ClientboundPlayerInfoUpdatePacket.Entry orig,
+            Component displayName
+    ) {
+        return new ClientboundPlayerInfoUpdatePacket.Entry(
+                orig.profileId(),
+                orig.profile(),
+                orig.listed(),
+                orig.latency(),
+                orig.gameMode(),
+                displayName,
+                orig.showHat(),
+                orig.listOrder(),
+                orig.chatSession()
+        );
+    }
+
+    public static EntityType<Display.TextDisplay> textDisplayType() {
+        return EntityType.TEXT_DISPLAY;
+    }
+
+    public static EntityType<ItemEntity> itemEntityType() {
+        return EntityType.ITEM;
+    }
+
+    public static ClientboundTeleportEntityPacket createTeleportPacket(Entity entity) {
+        return ClientboundTeleportEntityPacket.teleport(
+                entity.getId(),
+                PositionMoveRotation.of(entity),
+                Set.of(),
+                false
+        );
+    }
+
+    public static <T extends ParticleOptions> void sendParticlesToPlayer(
+            ServerLevel level,
+            ServerPlayer player,
+            T particle,
+            double x,
+            double y,
+            double z,
+            int count,
+            double dx,
+            double dy,
+            double dz,
+            double speed
+    ) {
+        level.sendParticles(player, particle, true, false, x, y, z, count, dx, dy, dz, speed);
+    }
+
+    public static int getContainerClickSlot(ServerboundContainerClickPacket packet) {
+        return packet.slotNum();
+    }
+
+    public static int getContainerClickButton(ServerboundContainerClickPacket packet) {
+        return packet.buttonNum();
+    }
+
+    public static int getContainerClickId(ServerboundContainerClickPacket packet) {
+        return packet.containerId();
+    }
+
+    public static boolean isContainerThrowClick(ServerboundContainerClickPacket packet) {
+        return packet.clickType() == ClickType.THROW || packet.slotNum() == -999;
+    }
+
+    public static boolean isContainerQuickMoveClick(ServerboundContainerClickPacket packet) {
+        return packet.clickType() == ClickType.QUICK_MOVE;
+    }
+
+    public static void setWorldTime(ServerLevel level, long dayTime) {
+        if (level != null) {
+            level.setDayTime(dayTime);
+        }
+    }
+
+    public static void setWeather(ServerLevel level, boolean rain, boolean thunder, int durationTicks) {
+        if (level != null) {
+            level.setWeatherParameters(rain ? 0 : durationTicks, rain ? durationTicks : 0, rain, thunder);
+        }
+    }
+
+    public static Optional<ResolvedIdentity> findOfflinePlayer(MinecraftServer server, String name) {
+        if (server == null || name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        var cache = server.services().nameToIdCache();
+        if (cache == null) {
+            return Optional.empty();
+        }
+        return cache.get(name).map(entry -> new ResolvedIdentity(entry.id(), entry.name()));
+    }
+
+    public static String getString(CompoundTag tag, String key, String fallback) {
+        return tag.getStringOr(key, fallback);
+    }
+
+    public static int getInt(CompoundTag tag, String key, int fallback) {
+        return tag.getIntOr(key, fallback);
+    }
+
+    public static double getDouble(CompoundTag tag, String key, double fallback) {
+        return tag.getDoubleOr(key, fallback);
+    }
+
+    public static float getFloat(CompoundTag tag, String key, float fallback) {
+        return tag.getFloatOr(key, fallback);
+    }
+
+    public static boolean getBoolean(CompoundTag tag, String key, boolean fallback) {
+        return tag.getBooleanOr(key, fallback);
+    }
+
+    public static ListTag getCompoundList(CompoundTag tag, String key) {
+        return tag.getListOrEmpty(key);
+    }
+
+    public static CompoundTag getCompoundAt(ListTag list, int index) {
+        return list.getCompoundOrEmpty(index);
+    }
+
+    public static void registerBlockBreak(BlockBreakCallback callback) {
+        BlockEvent.BREAK.register((level, pos, state, player, xp) -> callback.onBlockBreak(level, pos, state, player));
+    }
+
+    public static Holder<MobEffect> slownessEffect() {
+        return MobEffects.SLOWNESS;
+    }
+
+    public static void clearNeutralAnger(Mob mob, ServerPlayer target) {
+        if (mob instanceof NeutralMob neutral && neutral.isAngryAt(target, getServerLevel(target))) {
+            neutral.stopBeingAngry();
+        }
+    }
+}

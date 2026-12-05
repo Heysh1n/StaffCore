@@ -1,0 +1,47 @@
+ext.mod_id = 'staffcore'
+version = '1.0.0'
+
+architectury {
+    platformSetupLoomIde()
+    neoForge()
+}
+
+configurations {
+    common {
+        canBeResolved = true
+        canBeConsumed = false
+    }
+    compileClasspath.extendsFrom common
+    runtimeClasspath.extendsFrom common
+    developmentNeoForge.extendsFrom common
+
+    bundle {
+        canBeResolved = true
+        canBeConsumed = false
+    }
+}
+
+dependencies {
+    neoForge "net.neoforged:neoforge:${rootProject.ext.neoforge_version}"
+    add(rootProject.ext.modApi, "dev.architectury:architectury-neoforge:${rootProject.ext.architectury_version}")
+    implementation projectRef(':shared:heynight-lib:neoforge')
+
+    common(projectRef(':modules:staffcore:common')) { transitive = false }
+    bundle(project(path: ':modules:staffcore:common', configuration: 'transformProductionNeoForge')) { transitive = false }
+}
+
+processResources {
+    inputs.property 'version', project.version
+
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand version: project.version
+    }
+}
+
+jar {
+    dependsOn configurations.bundle
+    from {
+        configurations.bundle.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}

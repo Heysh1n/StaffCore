@@ -1,0 +1,48 @@
+ext.mod_id = 'staffcore'
+version = '1.0.0'
+
+architectury {
+    platformSetupLoomIde()
+    fabric()
+}
+
+configurations {
+    common {
+        canBeResolved = true
+        canBeConsumed = false
+    }
+    compileClasspath.extendsFrom common
+    runtimeClasspath.extendsFrom common
+    developmentFabric.extendsFrom common
+
+    bundle {
+        canBeResolved = true
+        canBeConsumed = false
+    }
+}
+
+dependencies {
+    add(rootProject.ext.modImpl, "net.fabricmc:fabric-loader:${rootProject.ext.fabric_loader_version}")
+    add(rootProject.ext.modImpl, "net.fabricmc.fabric-api:fabric-api:${rootProject.ext.fabric_api_version}")
+    add(rootProject.ext.modApi, "dev.architectury:architectury-fabric:${rootProject.ext.architectury_version}")
+    implementation projectRef(':shared:heynight-lib:fabric')
+
+    common(projectRef(':modules:staffcore:common')) { transitive = false }
+    bundle(project(path: ':modules:staffcore:common', configuration: 'transformProductionFabric')) { transitive = false }
+}
+
+processResources {
+    inputs.property 'version', project.version
+
+    filesMatching('fabric.mod.json') {
+        expand version: project.version
+    }
+}
+
+jar {
+    dependsOn configurations.bundle
+    from {
+        configurations.bundle.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}

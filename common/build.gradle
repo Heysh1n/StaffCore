@@ -1,0 +1,28 @@
+ext.mod_id = 'staffcore'
+version = '1.0.0'
+
+def mcVer = rootProject.ext.minecraft_version
+def compatKey = mcVer.startsWith('26.')
+    ? 'mc_26'
+    : (mcVer == '1.21.1' ? 'mc_1_21_1' : 'mc_1_21_11')
+
+sourceSets {
+    main {
+        java {
+            srcDir "src/${compatKey}/java"
+        }
+        resources {
+            srcDir "src/${compatKey}/resources"
+        }
+    }
+}
+
+architectury {
+    common(rootProject.enabled_platforms.split(','))
+}
+
+dependencies {
+    add(rootProject.ext.modImpl, "net.fabricmc:fabric-loader:${rootProject.ext.fabric_loader_version}")
+    add(rootProject.ext.modApi, "dev.architectury:architectury:${rootProject.ext.architectury_version}")
+    implementation projectRef(':shared:heynight-lib:common')
+}

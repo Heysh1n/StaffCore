@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "staffcore",
+  "version": "${version}",
+  "name": "StaffCore",
+  "description": "Server-side staff management, moderation panels, Demorgan void dimension, Pacifist mode, and audit logging.",
+  "authors": [
+    "hs1n"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.hs1n.staffcore.fabric.StaffCoreFabric"
+    ]
+  },
+  "mixins": [
+    "staffcore.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": ">=1.21.1",
+    "java": ">=21",
+    "architectury": ">=13.0.0",
+    "fabric-api": "*",
+    "heynightlib": ">=1.0.0"
+  }
+}
