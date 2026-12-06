@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="https://i.imgur.com/FoGYdpr.png" alt="StaffCore" width="128" />
-  <h1>StaffCore</h1>
-  <p>Server-side moderation, staff duty, and isolation suite (<code>staffcore</code>) for Fabric and NeoForge.</p>
+  <img src="https://i.imgur.com/FoGYdpr.png" alt="NightStaff" width="128" />
+  <h1>NightStaff</h1>
+  <p>Server-side moderation, staff duty, and isolation suite (<code>nightstaff</code>) for Fabric and NeoForge.</p>
   <p>
     <img src="https://img.shields.io/badge/Minecraft-1.21.1--26.3-blueviolet" alt="Minecraft" />
     <img src="https://img.shields.io/badge/Loaders-Fabric%20%7C%20NeoForge-ff4081" alt="Loaders" />
@@ -13,14 +13,14 @@
 
 <p><img src="https://i.imgur.com/a95OeMy.png" alt="About"></p>
 
-**StaffCore** provides role-based server administration with PIN-protected staff authentication, duty mode separation, a dedicated isolation dimension (`staffcore:demorgan`), vanished inspection tools, and paged GUI panels.
+**NightStaff** provides role-based server administration with PIN-protected staff authentication, duty mode separation, a dedicated isolation dimension (`nightstaff:demorgan`), vanished inspection tools, and paged GUI panels.
 
 ---
 
 <p><img src="https://i.imgur.com/hUmgCjE.png" alt="Features"></p>
 
 - **PIN Gate & Staff Duty:** Forces staff accounts to authenticate via `/pin` on join before unlocking moderation commands and switching into `/duty` mode.
-- **Demorgan Isolation (`staffcore:demorgan`):** Teleports punished players to a locked bedrock platform with strict block, fluid, crystal, spawn-egg, and void-fall (`Y < -100`) protection.
+- **Demorgan Isolation (`nightstaff:demorgan`):** Teleports punished players to a locked bedrock platform with strict block, fluid, crystal, spawn-egg, and void-fall (`Y < -100`) protection.
 - **Role Hierarchy & LuckPerms Sync:** Supports `MEDIA`, `MODER`, `ADMIN`, and `OWNER` roles with automatic synchronization via LuckPerms or `/setstaff`.
 - **Paged Media & Troll Panels (`/mediapanel`, `/mp`):** Allows `MEDIA` and higher roles to switch into mob disguises (`MobDisguise`), while `MODER+` roles unlock the second page for staff troll actions.
 - **Smart Nickname & Skin Disguise (`/fc`):** Randomizes display names in TAB or resolves custom skins via `SkinResolver` with SSRF protection.
@@ -46,11 +46,11 @@
 
 | Role / Node | Hierarchy Level | Description |
 | :--- | :--- | :--- |
-| `PLAYER` (`staffcore.player`) | `0` (Default) | Standard player access (`/report`). |
-| `MEDIA` (`staffcore.group.media`) | `0` (Isolated) | Access to `/mediapanel` (`/mp`) mob disguises only; zero moderation permissions. |
-| `MODER` (`staffcore.group.moder`) | `1` | Access to `/duty`, `/vanish`, `/freeze`, `/invsee`, `/demorgan`, `/fc`, `/sc`, and full Media/Troll panel. |
-| `ADMIN` (`staffcore.group.admin`) | `2` | Extended moderation controls, admin panel, and punishment management. |
-| `OWNER` (`staffcore.group.owner`) | `3` (`OP 4`) | Full access including `/setstaff` and bypass protections. |
+| `PLAYER` (`nightstaff.player`) | `0` (Default) | Standard player access (`/report`). |
+| `MEDIA` (`nightstaff.group.media`) | `0` (Isolated) | Access to `/mediapanel` (`/mp`) mob disguises only; zero moderation permissions. |
+| `MODER` (`nightstaff.group.moder`) | `1` | Access to `/duty`, `/vanish`, `/freeze`, `/invsee`, `/demorgan`, `/fc`, `/sc`, and full Media/Troll panel. |
+| `ADMIN` (`nightstaff.group.admin`) | `2` | Extended moderation controls, admin panel, and punishment management. |
+| `OWNER` (`nightstaff.group.owner`) | `3` (`OP 4`) | Full access including `/setstaff` and bypass protections. |
 
 ---
 
