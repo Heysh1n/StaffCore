@@ -5,14 +5,23 @@ def mcVer = rootProject.ext.minecraft_version
 def compatKey = mcVer.startsWith('26.')
     ? 'mc_26'
     : (mcVer == '1.21.1' ? 'mc_1_21_1' : 'mc_1_21_11')
+def compat26Sub = mcVer == '26.1'
+    ? 'mc_26_1'
+    : (mcVer == '26.2' ? 'mc_26_2' : (mcVer.startsWith('26.') ? 'mc_26_3' : null))
 
 sourceSets {
     main {
         java {
             srcDir "src/${compatKey}/java"
+            if (compat26Sub != null) {
+                srcDir "src/${compat26Sub}/java"
+            }
         }
         resources {
             srcDir "src/${compatKey}/resources"
+            if (compat26Sub != null) {
+                srcDir "src/${compat26Sub}/resources"
+            }
         }
     }
 }

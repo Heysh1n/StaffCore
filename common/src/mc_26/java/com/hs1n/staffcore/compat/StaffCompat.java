@@ -5,9 +5,7 @@ import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.properties.Property;
 import com.mojang.authlib.properties.PropertyMap;
 import dev.architectury.event.EventResult;
-import dev.architectury.event.events.common.BlockEvent;
 import dev.architectury.event.events.common.EntityEvent;
-import dev.architectury.event.events.common.InteractionEvent;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -22,6 +20,8 @@ import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -29,13 +29,13 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionLevel;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.PositionMoveRotation;
@@ -45,11 +45,12 @@ import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomModelData;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.level.saveddata.WeatherData;
 import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.phys.BlockHitResult;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -189,33 +190,15 @@ public final class StaffCompat {
     }
 
     public static EntityType<?> mobEntityType(String mobKey) {
-        if (mobKey == null || mobKey.isBlank()) {
-            return null;
-        }
-        return switch (mobKey.trim().toLowerCase(Locale.ROOT)) {
-            case "pig" -> EntityTypes.PIG;
-            case "cow" -> EntityTypes.COW;
-            case "sheep" -> EntityTypes.SHEEP;
-            case "chicken" -> EntityTypes.CHICKEN;
-            case "wolf" -> EntityTypes.WOLF;
-            case "cat" -> EntityTypes.CAT;
-            case "fox" -> EntityTypes.FOX;
-            case "creeper" -> EntityTypes.CREEPER;
-            case "zombie" -> EntityTypes.ZOMBIE;
-            case "skeleton" -> EntityTypes.SKELETON;
-            case "enderman" -> EntityTypes.ENDERMAN;
-            case "allay" -> EntityTypes.ALLAY;
-            case "axolotl" -> EntityTypes.AXOLOTL;
-            default -> null;
-        };
+        return StaffCompat26Bridge.mobEntityType(mobKey);
     }
 
     public static EntityType<Display.TextDisplay> textDisplayType() {
-        return EntityTypes.TEXT_DISPLAY;
+        return StaffCompat26Bridge.textDisplayType();
     }
 
     public static EntityType<ItemEntity> itemEntityType() {
-        return EntityTypes.ITEM;
+        return StaffCompat26Bridge.itemEntityType();
     }
 
     public static ClientboundTeleportEntityPacket createTeleportPacket(Entity entity) {
@@ -332,15 +315,15 @@ public final class StaffCompat {
     }
 
     public static void registerBlockBreak(BlockBreakCallback callback) {
-        BlockEvent.BREAK.register((level, pos, state, player) -> callback.onBlockBreak(level, pos, state, player));
+        StaffCompat26Bridge.registerBlockBreak(callback);
     }
 
     public static void registerRightClickBlock(BlockClickCallback callback) {
-        InteractionEvent.RIGHT_CLICK_BLOCK.register(callback::onBlockClick);
+        StaffCompat26Bridge.registerRightClickBlock(callback);
     }
 
     public static void registerLeftClickBlock(BlockClickCallback callback) {
-        InteractionEvent.LEFT_CLICK_BLOCK.register(callback::onBlockClick);
+        StaffCompat26Bridge.registerLeftClickBlock(callback);
     }
 
     public static Holder<MobEffect> slownessEffect() {
@@ -390,6 +373,26 @@ public final class StaffCompat {
                         List.of()
                 )
         );
+    }
+
+    public static void setEntityInvulnerable(Entity entity, boolean invulnerable) {
+        StaffCompat26Bridge.setEntityInvulnerable(entity, invulnerable);
+    }
+
+    public static PushReaction pistonIgnoreReaction() {
+        return StaffCompat26Bridge.pistonIgnoreReaction();
+    }
+
+    public static InteractionHand getUseItemOnHand(ServerboundUseItemOnPacket packet) {
+        return StaffCompat26Bridge.getUseItemOnHand(packet);
+    }
+
+    public static BlockHitResult getUseItemOnHitResult(ServerboundUseItemOnPacket packet) {
+        return StaffCompat26Bridge.getUseItemOnHitResult(packet);
+    }
+
+    public static InteractionHand getUseItemHand(ServerboundUseItemPacket packet) {
+        return StaffCompat26Bridge.getUseItemHand(packet);
     }
 
     public static void refreshPlayerTracking(ServerPlayer target) {

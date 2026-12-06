@@ -2,6 +2,7 @@ package com.hs1n.staffcore.mixin;
 
 import com.hs1n.staffcore.auth.ManualFreezeManager;
 import com.hs1n.staffcore.auth.PinGateManager;
+import com.hs1n.staffcore.compat.StaffCompat;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -41,7 +42,7 @@ public abstract class EntityFreezeMountMixin {
     @Inject(method = "getPistonPushReaction", at = @At("HEAD"), cancellable = true)
     private void staffcore$ignorePistonPush(CallbackInfoReturnable<PushReaction> cir) {
         if (staffcore$isFrozenOrAnchor()) {
-            cir.setReturnValue(PushReaction.IGNORE);
+            cir.setReturnValue(StaffCompat.pistonIgnoreReaction());
         }
     }
 

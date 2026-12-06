@@ -203,8 +203,9 @@ public abstract class ServerGamePacketListenerImplMixin {
             ci.cancel();
             return;
         }
-        ItemStack handItem = this.player.getItemInHand(packet.getHand());
-        var targetPos = packet.getHitResult() != null ? packet.getHitResult().getBlockPos() : null;
+        ItemStack handItem = this.player.getItemInHand(StaffCompat.getUseItemOnHand(packet));
+        var hitResult = StaffCompat.getUseItemOnHitResult(packet);
+        var targetPos = hitResult != null ? hitResult.getBlockPos() : null;
         var targetState = targetPos != null ? StaffCompat.getServerLevel(this.player).getBlockState(targetPos) : null;
         if (PunishmentManager.shouldBlockDemorganBlockInteract(this.player, targetState, handItem)) {
             this.player.inventoryMenu.sendAllDataToRemote();
@@ -234,7 +235,7 @@ public abstract class ServerGamePacketListenerImplMixin {
             ci.cancel();
             return;
         }
-        ItemStack handItem = this.player.getItemInHand(packet.getHand());
+        ItemStack handItem = this.player.getItemInHand(StaffCompat.getUseItemHand(packet));
         if (PunishmentManager.shouldBlockDemorganItem(this.player, handItem)) {
             this.player.inventoryMenu.sendAllDataToRemote();
             ci.cancel();

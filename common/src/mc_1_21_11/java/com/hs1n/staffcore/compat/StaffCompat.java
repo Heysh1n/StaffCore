@@ -22,6 +22,8 @@ import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -29,6 +31,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionLevel;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffects;
@@ -45,7 +48,9 @@ import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomModelData;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.phys.BlockHitResult;
 
 import java.util.List;
 import java.util.Locale;
@@ -381,6 +386,28 @@ public final class StaffCompat {
                         List.of()
                 )
         );
+    }
+
+    public static void setEntityInvulnerable(Entity entity, boolean invulnerable) {
+        if (entity != null) {
+            entity.setInvulnerable(invulnerable);
+        }
+    }
+
+    public static PushReaction pistonIgnoreReaction() {
+        return PushReaction.IGNORE;
+    }
+
+    public static InteractionHand getUseItemOnHand(ServerboundUseItemOnPacket packet) {
+        return packet.getHand();
+    }
+
+    public static BlockHitResult getUseItemOnHitResult(ServerboundUseItemOnPacket packet) {
+        return packet.getHitResult();
+    }
+
+    public static InteractionHand getUseItemHand(ServerboundUseItemPacket packet) {
+        return packet.getHand();
     }
 
     public static void refreshPlayerTracking(ServerPlayer target) {

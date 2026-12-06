@@ -31,7 +31,6 @@ import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.ItemSupplier;
 import net.minecraft.world.entity.projectile.Projectile;
-import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.BoatItem;
 import net.minecraft.world.item.BowItem;
 import net.minecraft.world.item.BucketItem;
@@ -1148,7 +1147,6 @@ public final class PunishmentManager {
         Item item = stack.getItem();
         return stack.is(ItemTags.SWORDS)
                 || stack.is(ItemTags.AXES)
-                || item instanceof AxeItem
                 || item instanceof MaceItem
                 || item instanceof TridentItem
                 || item == Items.MACE

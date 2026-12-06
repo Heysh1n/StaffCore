@@ -122,7 +122,7 @@ public final class ManualFreezeManager {
         );
         FROZEN.put(targetId, anchor);
 
-        target.setInvulnerable(true);
+        StaffCompat.setEntityInvulnerable(target, true);
         target.setDeltaMovement(Vec3.ZERO);
         target.resetFallDistance();
         applyFreezeEffects(target);
@@ -334,7 +334,7 @@ public final class ManualFreezeManager {
                 continue;
             }
             if (!player.isInvulnerable()) {
-                player.setInvulnerable(true);
+                StaffCompat.setEntityInvulnerable(player, true);
             }
             if (player.containerMenu != player.inventoryMenu) {
                 player.closeContainer();
@@ -368,7 +368,7 @@ public final class ManualFreezeManager {
             boolean drifted = (dx * dx + dy * dy + dz * dz) > POS_EPSILON_SQR;
             // Force-lock anchor coordinates, rotation, and zero velocity every tick against pistons/fluids/hooks
             stand.setNoGravity(true);
-            stand.setInvulnerable(true);
+            StaffCompat.setEntityInvulnerable(stand, true);
             stand.setPos(anchor.x, anchor.y, anchor.z);
             stand.setYRot(anchor.yRot);
             stand.setXRot(anchor.xRot);
@@ -407,7 +407,7 @@ public final class ManualFreezeManager {
         stand.setNoGravity(true);
         stand.setInvisible(true);
         stand.setSilent(true);
-        stand.setInvulnerable(true);
+        StaffCompat.setEntityInvulnerable(stand, true);
         stand.setYRot(yRot);
         stand.setXRot(xRot);
         stand.addTag(FREEZE_ANCHOR_TAG);
@@ -485,7 +485,7 @@ public final class ManualFreezeManager {
     }
 
     private static void clearFreezeState(ServerPlayer player) {
-        player.setInvulnerable(false);
+        StaffCompat.setEntityInvulnerable(player, false);
         player.resetFallDistance();
         player.setDeltaMovement(Vec3.ZERO);
         player.removeEffect(MobEffects.BLINDNESS);
