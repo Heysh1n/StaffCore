@@ -4,6 +4,7 @@ import com.hs1n.staffcore.audit.AuditCategory;
 import com.hs1n.staffcore.audit.StaffAuditManager;
 import com.hs1n.staffcore.compat.StaffCompat;
 import com.hs1n.staffcore.config.StaffStyle;
+import com.hs1n.staffcore.mixin.ArmorStandInvoker;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.resources.ResourceKey;
@@ -13,7 +14,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
@@ -21,17 +24,22 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class ManualFreezeManager {
+    public static final String FREEZE_ANCHOR_TAG = "staffcore_freeze_anchor";
+
     private static final long REMINDER_INTERVAL_MS = 3_000L;
     private static final double AGGRO_CLEAR_RADIUS = 32.0;
     private static final int FREEZE_SLOWNESS_AMPLIFIER = 255;
+    private static final int UNFREEZE_SLOW_FALLING_TICKS = 80; // 4 seconds
     private static final double POS_EPSILON_SQR = 1.0e-4;
     private static final float ROT_EPSILON_DEG = 0.5f;
 
     private static final Map<UUID, FrozenAnchor> FROZEN = new ConcurrentHashMap<>();
+    private static final Set<UUID> ALLOW_DISMOUNT = ConcurrentHashMap.newKeySet();
 
     private static final class FrozenAnchor {
         final UUID uuid;
@@ -41,6 +49,7 @@ public final class ManualFreezeManager {
         final double z;
         final float yRot;
         final float xRot;
+        ArmorStand anchorEntity;
         long lastReminderMs;
         int aggroTickCounter;
 
@@ -68,31 +77,58 @@ public final class ManualFreezeManager {
         return uuid != null && FROZEN.containsKey(uuid);
     }
 
+    public static boolean isFreezeAnchor(Entity entity) {
+        return entity instanceof ArmorStand stand && StaffCompat.hasEntityTag(stand, FREEZE_ANCHOR_TAG);
+    }
+
+    public static boolean shouldBlockDismount(ServerPlayer player) {
+        if (player == null) {
+            return false;
+        }
+        UUID uuid = player.getUUID();
+        if (ALLOW_DISMOUNT.contains(uuid)) {
+            return false;
+        }
+        FrozenAnchor anchor = FROZEN.get(uuid);
+        if (anchor == null) {
+            return false;
+        }
+        Entity vehicle = player.getVehicle();
+        return vehicle != null && (vehicle == anchor.anchorEntity || isFreezeAnchor(vehicle));
+    }
+
     public static boolean freeze(CommandSourceStack actor, ServerPlayer target) {
         if (target == null) {
             return false;
         }
-        target.stopRiding();
+        UUID targetId = target.getUUID();
+        FrozenAnchor previous = FROZEN.remove(targetId);
+        if (previous != null) {
+            dismountAndDiscardAnchor(target, previous);
+        } else if (target.isPassenger()) {
+            target.stopRiding();
+        }
+
         target.closeContainer();
+        ServerLevel level = StaffCompat.getServerLevel(target);
         FrozenAnchor anchor = new FrozenAnchor(
-                target.getUUID(),
-                StaffCompat.getServerLevel(target).dimension(),
+                targetId,
+                level.dimension(),
                 target.getX(),
                 target.getY(),
                 target.getZ(),
                 target.getYRot(),
                 target.getXRot()
         );
-        FROZEN.put(target.getUUID(), anchor);
+        FROZEN.put(targetId, anchor);
 
         target.setInvulnerable(true);
         target.setDeltaMovement(Vec3.ZERO);
         target.resetFallDistance();
         applyFreezeEffects(target);
         clearMobAggro(target);
-        if (target.connection != null) {
-            target.connection.teleport(anchor.x, anchor.y, anchor.z, anchor.yRot, anchor.xRot);
-        }
+
+        ensureAnchorMounted(target, anchor, level);
         target.sendSystemMessage(StaffStyle.errorKey(target, "staffcore.freeze.frozen_target"));
 
         ServerPlayer actorPlayer = actor != null ? actor.getPlayer() : null;
@@ -113,7 +149,23 @@ public final class ManualFreezeManager {
         if (removed == null) {
             return false;
         }
+        dismountAndDiscardAnchor(target, removed);
         clearFreezeState(target);
+        target.resetFallDistance();
+        target.setDeltaMovement(Vec3.ZERO);
+        if (target.connection != null) {
+            target.connection.teleport(removed.x, removed.y, removed.z, removed.yRot, removed.xRot);
+        }
+        target.resetFallDistance();
+        target.setDeltaMovement(Vec3.ZERO);
+        target.addEffect(new MobEffectInstance(
+                MobEffects.SLOW_FALLING,
+                UNFREEZE_SLOW_FALLING_TICKS,
+                0,
+                false,
+                false,
+                true
+        ));
         target.sendSystemMessage(StaffStyle.successKey(target, "staffcore.freeze.unfrozen_target"));
 
         ServerPlayer actorPlayer = actor != null ? actor.getPlayer() : null;
@@ -131,6 +183,20 @@ public final class ManualFreezeManager {
             return unfreeze(actor, target);
         }
         return freeze(actor, target);
+    }
+
+    public static void handlePlayerInput(ServerPlayer player, boolean dismountRequested) {
+        if (player == null) {
+            return;
+        }
+        FrozenAnchor anchor = FROZEN.get(player.getUUID());
+        if (anchor == null) {
+            return;
+        }
+        if (dismountRequested) {
+            remindFrozen(player);
+        }
+        enforceAnchor(player, false);
     }
 
     public static void handleMoveAttempt(ServerPlayer player, ServerboundMovePlayerPacket packet) {
@@ -156,10 +222,10 @@ public final class ManualFreezeManager {
             }
         }
         if (moved || rotated) {
-            if (player.connection != null) {
-                player.connection.teleport(anchor.x, anchor.y, anchor.z, anchor.yRot, anchor.xRot);
-            }
+            enforceAnchor(player, rotated);
             remindFrozen(player);
+        } else {
+            ensureAnchorMounted(player, anchor, StaffCompat.getServerLevel(player));
         }
         player.setDeltaMovement(Vec3.ZERO);
         player.resetFallDistance();
@@ -170,31 +236,34 @@ public final class ManualFreezeManager {
         if (anchor == null) {
             return;
         }
-        if (player.isPassenger()) {
-            player.stopRiding();
-        }
         ServerLevel currentLevel = StaffCompat.getServerLevel(player);
         if (!currentLevel.dimension().equals(anchor.dimension)) {
             MinecraftServer server = StaffCompat.getServer(player);
             ServerLevel targetLevel = server != null ? server.getLevel(anchor.dimension) : null;
             if (targetLevel != null) {
+                dismountAndDiscardAnchor(player, anchor);
                 StaffCompat.teleportPlayer(player, targetLevel, anchor.x, anchor.y, anchor.z, anchor.yRot, anchor.xRot);
+                ensureAnchorMounted(player, anchor, targetLevel);
                 player.setDeltaMovement(Vec3.ZERO);
                 player.resetFallDistance();
                 return;
             }
         }
-        double dx = player.getX() - anchor.x;
-        double dy = player.getY() - anchor.y;
-        double dz = player.getZ() - anchor.z;
+
+        ensureAnchorMounted(player, anchor, currentLevel);
+
+        double pdx = player.getX() - anchor.x;
+        double pdy = player.getY() - anchor.y;
+        double pdz = player.getZ() - anchor.z;
+        boolean displaced = (pdx * pdx + pdy * pdy + pdz * pdz) > POS_EPSILON_SQR;
         float dYaw = Math.abs(Mth.wrapDegrees(player.getYRot() - anchor.yRot));
         float dPitch = Math.abs(player.getXRot() - anchor.xRot);
-        if (forceTeleport
-                || (dx * dx + dy * dy + dz * dz) > POS_EPSILON_SQR
-                || dYaw > ROT_EPSILON_DEG
-                || dPitch > ROT_EPSILON_DEG) {
+        if (forceTeleport || displaced || dYaw > ROT_EPSILON_DEG || dPitch > ROT_EPSILON_DEG) {
             if (player.connection != null) {
                 player.connection.teleport(anchor.x, anchor.y, anchor.z, anchor.yRot, anchor.xRot);
+            }
+            if (anchor.anchorEntity != null && !anchor.anchorEntity.isRemoved() && player.getVehicle() != anchor.anchorEntity) {
+                StaffCompat.startRidingForced(player, anchor.anchorEntity);
             }
         }
         player.setDeltaMovement(Vec3.ZERO);
@@ -223,24 +292,33 @@ public final class ManualFreezeManager {
         }
         FrozenAnchor removed = FROZEN.remove(player.getUUID());
         if (removed != null) {
+            dismountAndDiscardAnchor(player, removed);
             clearFreezeState(player);
         }
     }
 
     public static void onServerStopping(MinecraftServer server) {
-        if (server != null) {
-            for (UUID uuid : new ArrayList<>(FROZEN.keySet())) {
-                ServerPlayer player = server.getPlayerList().getPlayer(uuid);
-                if (player != null) {
-                    clearFreezeState(player);
-                }
+        for (Map.Entry<UUID, FrozenAnchor> entry : new ArrayList<>(FROZEN.entrySet())) {
+            UUID uuid = entry.getKey();
+            FrozenAnchor anchor = entry.getValue();
+            ServerPlayer player = server != null ? server.getPlayerList().getPlayer(uuid) : null;
+            if (player != null) {
+                dismountAndDiscardAnchor(player, anchor);
+                clearFreezeState(player);
+            } else {
+                discardAnchorOnly(anchor);
             }
         }
         FROZEN.clear();
+        ALLOW_DISMOUNT.clear();
     }
 
     public static void clearAll() {
+        for (FrozenAnchor anchor : FROZEN.values()) {
+            discardAnchorOnly(anchor);
+        }
         FROZEN.clear();
+        ALLOW_DISMOUNT.clear();
     }
 
     public static void tickServer(MinecraftServer server) {
@@ -248,10 +326,11 @@ public final class ManualFreezeManager {
             return;
         }
         long now = System.currentTimeMillis();
-        for (FrozenAnchor anchor : FROZEN.values()) {
+        for (FrozenAnchor anchor : new ArrayList<>(FROZEN.values())) {
             ServerPlayer player = server.getPlayerList().getPlayer(anchor.uuid);
             if (player == null) {
                 FROZEN.remove(anchor.uuid);
+                discardAnchorOnly(anchor);
                 continue;
             }
             if (!player.isInvulnerable()) {
@@ -273,6 +352,92 @@ public final class ManualFreezeManager {
                 anchor.lastReminderMs = now;
                 player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.freeze.actionbar"), true);
             }
+        }
+    }
+
+    private static void ensureAnchorMounted(ServerPlayer player, FrozenAnchor anchor, ServerLevel level) {
+        ArmorStand stand = anchor.anchorEntity;
+        if (stand == null || stand.isRemoved() || stand.level() != level) {
+            discardAnchorOnly(anchor);
+            stand = spawnFreezeAnchor(level, anchor.x, anchor.y, anchor.z, anchor.yRot, anchor.xRot);
+            anchor.anchorEntity = stand;
+        } else {
+            double dx = stand.getX() - anchor.x;
+            double dy = stand.getY() - anchor.y;
+            double dz = stand.getZ() - anchor.z;
+            boolean drifted = (dx * dx + dy * dy + dz * dz) > POS_EPSILON_SQR;
+            // Force-lock anchor coordinates, rotation, and zero velocity every tick against pistons/fluids/hooks
+            stand.setNoGravity(true);
+            stand.setInvulnerable(true);
+            stand.setPos(anchor.x, anchor.y, anchor.z);
+            stand.setYRot(anchor.yRot);
+            stand.setXRot(anchor.xRot);
+            stand.setDeltaMovement(Vec3.ZERO);
+            stand.resetFallDistance();
+            if (drifted) {
+                var tpPacket = StaffCompat.createTeleportPacket(stand);
+                for (ServerPlayer viewer : level.players()) {
+                    if (viewer.connection != null && viewer.distanceToSqr(stand) <= 128.0 * 128.0) {
+                        viewer.connection.send(tpPacket);
+                    }
+                }
+            }
+        }
+
+        if (player.getVehicle() != stand) {
+            UUID uuid = player.getUUID();
+            if (player.isPassenger()) {
+                ALLOW_DISMOUNT.add(uuid);
+                try {
+                    player.stopRiding();
+                } finally {
+                    ALLOW_DISMOUNT.remove(uuid);
+                }
+            }
+            if (player.connection != null) {
+                player.connection.teleport(anchor.x, anchor.y, anchor.z, anchor.yRot, anchor.xRot);
+            }
+            StaffCompat.startRidingForced(player, stand);
+        }
+    }
+
+    private static ArmorStand spawnFreezeAnchor(ServerLevel level, double x, double y, double z, float yRot, float xRot) {
+        ArmorStand stand = new ArmorStand(level, x, y, z);
+        ((ArmorStandInvoker) stand).staffcore$setMarker(true);
+        stand.setNoGravity(true);
+        stand.setInvisible(true);
+        stand.setSilent(true);
+        stand.setInvulnerable(true);
+        stand.setYRot(yRot);
+        stand.setXRot(xRot);
+        stand.addTag(FREEZE_ANCHOR_TAG);
+        level.addFreshEntity(stand);
+        return stand;
+    }
+
+    private static void dismountAndDiscardAnchor(ServerPlayer player, FrozenAnchor anchor) {
+        if (player != null) {
+            UUID uuid = player.getUUID();
+            ALLOW_DISMOUNT.add(uuid);
+            try {
+                if (player.isPassenger()) {
+                    player.stopRiding();
+                }
+            } finally {
+                ALLOW_DISMOUNT.remove(uuid);
+            }
+        }
+        discardAnchorOnly(anchor);
+    }
+
+    private static void discardAnchorOnly(FrozenAnchor anchor) {
+        if (anchor == null) {
+            return;
+        }
+        ArmorStand stand = anchor.anchorEntity;
+        anchor.anchorEntity = null;
+        if (stand != null && !stand.isRemoved()) {
+            stand.discard();
         }
     }
 
@@ -321,6 +486,8 @@ public final class ManualFreezeManager {
 
     private static void clearFreezeState(ServerPlayer player) {
         player.setInvulnerable(false);
+        player.resetFallDistance();
+        player.setDeltaMovement(Vec3.ZERO);
         player.removeEffect(MobEffects.BLINDNESS);
         player.removeEffect(StaffCompat.slownessEffect());
     }

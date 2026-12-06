@@ -1,9 +1,16 @@
 package com.hs1n.staffcore.compat;
 
+import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
+import com.mojang.authlib.properties.PropertyMap;
+import dev.architectury.event.EventResult;
 import dev.architectury.event.events.common.BlockEvent;
+import dev.architectury.event.events.common.EntityEvent;
+import dev.architectury.event.events.common.InteractionEvent;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
@@ -11,8 +18,10 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -24,13 +33,19 @@ import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.CustomModelData;
 import net.minecraft.world.level.Level;
 
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 public final class StaffCompat {
     private StaffCompat() {
@@ -106,15 +121,80 @@ public final class StaffCompat {
             ClientboundPlayerInfoUpdatePacket.Entry orig,
             Component displayName
     ) {
+        return copyEntryWithProfileAndDisplayName(orig, orig.profile(), displayName);
+    }
+
+    public static ClientboundPlayerInfoUpdatePacket.Entry copyEntryWithProfileAndDisplayName(
+            ClientboundPlayerInfoUpdatePacket.Entry orig,
+            GameProfile profile,
+            Component displayName
+    ) {
         return new ClientboundPlayerInfoUpdatePacket.Entry(
                 orig.profileId(),
-                orig.profile(),
+                profile != null ? profile : orig.profile(),
                 orig.listed(),
                 orig.latency(),
                 orig.gameMode(),
                 displayName,
                 orig.chatSession()
         );
+    }
+
+    public static GameProfile withTextureProperty(GameProfile orig, Property textures) {
+        if (orig == null || textures == null) {
+            return orig;
+        }
+        GameProfile copy = new GameProfile(orig.getId(), orig.getName());
+        PropertyMap existing = orig.getProperties();
+        if (existing != null) {
+            for (Map.Entry<String, Property> entry : existing.entries()) {
+                if (!"textures".equals(entry.getKey())) {
+                    copy.getProperties().put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        copy.getProperties().put("textures", textures);
+        return copy;
+    }
+
+    public static int getMaxBuildY(ServerLevel level) {
+        return level == null ? 320 : level.getMaxBuildHeight();
+    }
+
+    public static void registerDemorganMobSpawnGuard(Predicate<Level> isDemorganLevel) {
+        if (isDemorganLevel == null) {
+            return;
+        }
+        EntityEvent.LIVING_CHECK_SPAWN.register((entity, levelAccessor, x, y, z, type, spawner) -> {
+            if (levelAccessor instanceof Level lvl
+                    && isDemorganLevel.test(lvl)
+                    && type != MobSpawnType.COMMAND) {
+                return EventResult.interruptFalse();
+            }
+            return EventResult.pass();
+        });
+    }
+
+    public static EntityType<?> mobEntityType(String mobKey) {
+        if (mobKey == null || mobKey.isBlank()) {
+            return null;
+        }
+        return switch (mobKey.trim().toLowerCase(Locale.ROOT)) {
+            case "pig" -> EntityType.PIG;
+            case "cow" -> EntityType.COW;
+            case "sheep" -> EntityType.SHEEP;
+            case "chicken" -> EntityType.CHICKEN;
+            case "wolf" -> EntityType.WOLF;
+            case "cat" -> EntityType.CAT;
+            case "fox" -> EntityType.FOX;
+            case "creeper" -> EntityType.CREEPER;
+            case "zombie" -> EntityType.ZOMBIE;
+            case "skeleton" -> EntityType.SKELETON;
+            case "enderman" -> EntityType.ENDERMAN;
+            case "allay" -> EntityType.ALLAY;
+            case "axolotl" -> EntityType.AXOLOTL;
+            default -> null;
+        };
     }
 
     public static EntityType<Display.TextDisplay> textDisplayType() {
@@ -220,6 +300,14 @@ public final class StaffCompat {
         BlockEvent.BREAK.register((level, pos, state, player, xp) -> callback.onBlockBreak(level, pos, state, player));
     }
 
+    public static void registerRightClickBlock(BlockClickCallback callback) {
+        InteractionEvent.RIGHT_CLICK_BLOCK.register(callback::onBlockClick);
+    }
+
+    public static void registerLeftClickBlock(BlockClickCallback callback) {
+        InteractionEvent.LEFT_CLICK_BLOCK.register(callback::onBlockClick);
+    }
+
     public static Holder<MobEffect> slownessEffect() {
         return MobEffects.MOVEMENT_SLOWDOWN;
     }
@@ -227,6 +315,54 @@ public final class StaffCompat {
     public static void clearNeutralAnger(Mob mob, ServerPlayer target) {
         if (mob instanceof NeutralMob neutral && neutral.isAngryAt(target)) {
             neutral.stopBeingAngry();
+        }
+    }
+
+    public static boolean startRidingForced(ServerPlayer player, Entity vehicle) {
+        return player != null && vehicle != null && player.startRiding(vehicle, true);
+    }
+
+    public static boolean isDismountInput(ServerboundPlayerInputPacket packet) {
+        return packet != null && packet.isShiftKeyDown();
+    }
+
+    public static Object createResourceId(String namespace, String path) {
+        return ResourceLocation.fromNamespaceAndPath(namespace, path);
+    }
+
+    public static boolean hasEntityTag(Entity entity, String tag) {
+        return entity != null && tag != null && entity.getTags().contains(tag);
+    }
+
+    public static int getTeleportEntityId(ClientboundTeleportEntityPacket packet) {
+        return packet.getId();
+    }
+
+    public static int getMotionEntityId(ClientboundSetEntityMotionPacket packet) {
+        return packet.getId();
+    }
+
+    public static void applyCustomModelData(ItemStack stack, int customModelData) {
+        if (stack == null || stack.isEmpty() || customModelData <= 0) {
+            return;
+        }
+        stack.set(DataComponents.CUSTOM_MODEL_DATA, new CustomModelData(customModelData));
+    }
+
+    public static void refreshPlayerTracking(ServerPlayer target) {
+        if (target == null) {
+            return;
+        }
+        ServerLevel level = getServerLevel(target);
+        if (level == null) {
+            return;
+        }
+        var chunkMap = level.getChunkSource().chunkMap;
+        chunkMap.move(target);
+        for (ServerPlayer viewer : level.players()) {
+            if (viewer != target) {
+                chunkMap.move(viewer);
+            }
         }
     }
 }

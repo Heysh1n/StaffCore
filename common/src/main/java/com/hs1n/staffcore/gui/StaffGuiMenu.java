@@ -51,6 +51,18 @@ public final class StaffGuiMenu extends ChestMenu {
         setButton(slot, icon, null);
     }
 
+    /**
+     * Safely replaces the visual item in {@code slot} only if {@code viewer} still has
+     * this exact menu open (used for async {@code SkinResolver} skull texture updates).
+     */
+    public void updateSlotItemIfOpen(ServerPlayer viewer, int slot, ItemStack icon) {
+        if (viewer == null || viewer.containerMenu != this || slot < 0 || slot >= SIZE) {
+            return;
+        }
+        backing.setItem(slot, icon == null ? ItemStack.EMPTY : icon);
+        this.broadcastChanges();
+    }
+
     public void clearAllSlots() {
         handlers.clear();
         for (int s = 0; s < SIZE; s++) {

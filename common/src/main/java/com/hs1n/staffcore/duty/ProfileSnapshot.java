@@ -1,5 +1,6 @@
 package com.hs1n.staffcore.duty;
 
+import com.hs1n.heynightlib.util.PathSecurity;
 import com.hs1n.staffcore.StaffCore;
 import com.hs1n.staffcore.compat.StaffCompat;
 import net.minecraft.nbt.CompoundTag;
@@ -48,23 +49,32 @@ public final class ProfileSnapshot {
     private static final String KEY_SLOT = "Slot";
     private static final String KEY_STACK = "Stack";
 
+    private static final long MAX_SNAPSHOT_NBT_BYTES = 16L * 1024L * 1024L;
+
     private ProfileSnapshot() {
     }
 
-    public static Path survivalFile(MinecraftServer server, UUID uuid) {
+    private static Path profilesDir(MinecraftServer server) {
         return server.getWorldPath(LevelResource.ROOT)
                 .resolve("data")
                 .resolve("staffcore")
                 .resolve("profiles")
-                .resolve(uuid + "_survival.dat");
+                .toAbsolutePath()
+                .normalize();
+    }
+
+    public static Path survivalFile(MinecraftServer server, UUID uuid) {
+        if (server == null || uuid == null) {
+            throw new IllegalArgumentException("Server and UUID must not be null");
+        }
+        return PathSecurity.resolveSafeChild(profilesDir(server), uuid + "_survival", ".dat");
     }
 
     public static Path adminFile(MinecraftServer server, UUID uuid) {
-        return server.getWorldPath(LevelResource.ROOT)
-                .resolve("data")
-                .resolve("staffcore")
-                .resolve("profiles")
-                .resolve(uuid + "_admin.dat");
+        if (server == null || uuid == null) {
+            throw new IllegalArgumentException("Server and UUID must not be null");
+        }
+        return PathSecurity.resolveSafeChild(profilesDir(server), uuid + "_admin", ".dat");
     }
 
     public static boolean hasSurvivalSnapshot(MinecraftServer server, UUID uuid) {
@@ -95,7 +105,8 @@ public final class ProfileSnapshot {
         Path file = adminFile(server, player.getUUID());
         if (Files.exists(file)) {
             try {
-                CompoundTag root = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
+                Path safeFile = PathSecurity.assertWithinDirectory(profilesDir(server), file);
+                CompoundTag root = NbtIo.readCompressed(safeFile, NbtAccounter.create(MAX_SNAPSHOT_NBT_BYTES));
                 RegistryOps<Tag> ops = server.registryAccess().createSerializationContext(NbtOps.INSTANCE);
                 loadContainer(inv, StaffCompat.getCompoundList(root, KEY_INVENTORY), ops);
                 loadContainer(ec, StaffCompat.getCompoundList(root, KEY_ENDER_CHEST), ops);
@@ -132,7 +143,8 @@ public final class ProfileSnapshot {
         }
 
         try {
-            CompoundTag root = NbtIo.readCompressed(target, NbtAccounter.unlimitedHeap());
+            Path safeTarget = PathSecurity.assertWithinDirectory(profilesDir(server), target);
+            CompoundTag root = NbtIo.readCompressed(safeTarget, NbtAccounter.create(MAX_SNAPSHOT_NBT_BYTES));
             RegistryOps<Tag> ops = server.registryAccess().createSerializationContext(NbtOps.INSTANCE);
 
             // 1. Restore main inventory, armor, offhand, and ender chest
@@ -219,7 +231,7 @@ public final class ProfileSnapshot {
                 }
             }
 
-            Files.deleteIfExists(target);
+            Files.deleteIfExists(safeTarget);
             return true;
         } catch (Exception e) {
             StaffCore.LOGGER.error("Failed to restore survival snapshot for {}", player.getUUID(), e);
@@ -230,7 +242,9 @@ public final class ProfileSnapshot {
     private static boolean writeSnapshot(ServerPlayer player, Path target, boolean includeLocationAndVitals) {
         MinecraftServer server = StaffCompat.getServer(player);
         try {
-            Path parent = target.getParent();
+            Path baseDir = profilesDir(server);
+            Path safeTarget = PathSecurity.assertWithinDirectory(baseDir, target);
+            Path parent = safeTarget.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
@@ -261,12 +275,12 @@ public final class ProfileSnapshot {
             root.put(KEY_INVENTORY, saveContainer(inv, ops));
             root.put(KEY_ENDER_CHEST, saveContainer(player.getEnderChestInventory(), ops));
 
-            Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+            Path tmp = PathSecurity.resolveSafeSiblingTemp(baseDir, safeTarget);
             NbtIo.writeCompressed(root, tmp);
             try {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                Files.move(tmp, safeTarget, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException atomicUnsupported) {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(tmp, safeTarget, StandardCopyOption.REPLACE_EXISTING);
             }
             return true;
         } catch (Exception e) {

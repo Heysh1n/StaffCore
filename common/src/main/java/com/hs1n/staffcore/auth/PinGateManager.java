@@ -3,6 +3,7 @@ package com.hs1n.staffcore.auth;
 import com.hs1n.staffcore.StaffCore;
 import com.hs1n.staffcore.audit.AuditCategory;
 import com.hs1n.staffcore.audit.StaffAuditManager;
+import com.hs1n.staffcore.compat.LuckPermsBridge;
 import com.hs1n.staffcore.compat.StaffCompat;
 import com.hs1n.staffcore.config.StaffCoreConfig;
 import com.hs1n.staffcore.config.StaffGroup;
@@ -31,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class PinGateManager {
+    public static final long DEFAULT_PIN_TIMEOUT_MS = 60_000L;
     private static final long REMINDER_INTERVAL_MS = 3_000L;
     private static final Map<UUID, FreezeSession> FROZEN = new ConcurrentHashMap<>();
 
@@ -49,6 +51,8 @@ public final class PinGateManager {
         public final float yRot;
         public final float xRot;
         public final boolean hadInvisibilityBefore;
+        public final long createdAtMs;
+        public long lastActivityMs;
         public int failedAttempts;
         public long lastReminderMs;
 
@@ -72,6 +76,9 @@ public final class PinGateManager {
             this.yRot = yRot;
             this.xRot = xRot;
             this.hadInvisibilityBefore = hadInvisibilityBefore;
+            long now = System.currentTimeMillis();
+            this.createdAtMs = now;
+            this.lastActivityMs = now;
             this.failedAttempts = 0;
             this.lastReminderMs = 0L;
         }
@@ -97,7 +104,7 @@ public final class PinGateManager {
     }
 
     public static Component checkLoginCooldown(UUID uuid) {
-        StaffProfile profile = StaffProfileManager.get(uuid);
+        StaffProfile profile = StaffProfileManager.getActive(uuid);
         if (profile == null || !profile.isCooldownActive()) {
             return null;
         }
@@ -130,17 +137,45 @@ public final class PinGateManager {
         // Enforce or release any pending Demorgan/Pacifist state on login.
         PunishmentManager.onPlayerJoin(player);
 
-        StaffProfile profile = StaffProfileManager.get(uuid);
+        // Sync role from LuckPerms / PermissionService role scheme (LP has authoritative priority when active).
+        StaffGroup externalGroup = LuckPermsBridge.resolveGroup(player);
+        StaffProfile profile = StaffProfileManager.getActive(uuid);
+        if (externalGroup != null && (profile == null || profile.group() != externalGroup)) {
+            profile = StaffProfileManager.assignOrUpdateRole(
+                    StaffCompat.getServer(player),
+                    uuid,
+                    realName,
+                    externalGroup,
+                    "LuckPerms",
+                    false
+            );
+            // assignOrUpdateRole already initiated PIN gate / role setup for the online player
+            if (isFrozen(player) || DutyManager.isOnDuty(player) || DutyManager.isInNoAdminMode(uuid)) {
+                return;
+            }
+        } else if (externalGroup == null && profile != null && LuckPermsBridge.isSyncEnabled()) {
+            // Group/nodes removed in LuckPerms while offline -> respect LuckPerms priority and demote cleanly
+            StaffProfileManager.demoteToPlayer(StaffCompat.getServer(player), uuid, "LuckPerms", false);
+            profile = null;
+        }
+
         if (profile == null) {
             // Regular player or Hidden OP: restore any orphaned survival snapshot if demoted while offline.
             DutyManager.restoreOrphanedSnapshotIfPresent(player);
-            if (StaffPermissions.isOwnerOrOp(player)) {
-                DisguiseManager.syncAllVanishedEquipmentForViewer(StaffCompat.getServer(player), player);
-            }
+            MinecraftServer server = StaffCompat.getServer(player);
+            DisguiseManager.syncAllVanishedForViewer(server, player);
             return;
         }
 
         StaffProfileManager.updateRealName(uuid, realName);
+
+        // MEDIA is strictly a content-creator role (no moderation permissions, no PIN gate).
+        if (profile.group() == StaffGroup.MEDIA) {
+            DutyManager.restoreOrphanedSnapshotIfPresent(player);
+            MinecraftServer server = StaffCompat.getServer(player);
+            DisguiseManager.syncAllVanishedForViewer(server, player);
+            return;
+        }
 
         if (profile.isCooldownActive()) {
             Component denial = checkLoginCooldown(uuid);
@@ -150,10 +185,8 @@ public final class PinGateManager {
             }
         }
 
-        if (profile.isPendingPinSetup()) {
-            freezePlayer(player, FreezeMode.SETUP_PIN);
-            player.sendSystemMessage(StaffStyle.infoKey(player, "staffcore.pin.prompt_setup", profile.group().name()));
-            DisguiseManager.refreshTabForAll(StaffCompat.getServer(player), player);
+        if (profile.isPendingPinSetup() || !profile.hasPin()) {
+            requirePinSetup(player, profile);
             return;
         }
 
@@ -163,9 +196,31 @@ public final class PinGateManager {
                 onAuthenticatedJoin(player, profile);
                 return;
             }
-            freezePlayer(player, FreezeMode.VERIFY_PIN);
-            player.sendSystemMessage(StaffStyle.infoKey(player, "staffcore.pin.prompt_verify", profile.group().name()));
-            DisguiseManager.refreshTabForAll(StaffCompat.getServer(player), player);
+            requirePinVerify(player, profile);
+        }
+    }
+
+    public static void requirePinSetup(ServerPlayer player, StaffProfile profile) {
+        if (player == null || profile == null) {
+            return;
+        }
+        freezePlayer(player, FreezeMode.SETUP_PIN);
+        player.sendSystemMessage(StaffStyle.infoKey(player, "staffcore.pin.prompt_setup", profile.group().name()));
+        DisguiseManager.refreshTabForAll(StaffCompat.getServer(player), player);
+    }
+
+    public static void requirePinVerify(ServerPlayer player, StaffProfile profile) {
+        if (player == null || profile == null) {
+            return;
+        }
+        freezePlayer(player, FreezeMode.VERIFY_PIN);
+        player.sendSystemMessage(StaffStyle.infoKey(player, "staffcore.pin.prompt_verify", profile.group().name()));
+        DisguiseManager.refreshTabForAll(StaffCompat.getServer(player), player);
+    }
+
+    public static void applyAuthenticatedRole(ServerPlayer player, StaffProfile profile) {
+        if (player != null && profile != null) {
+            onAuthenticatedJoin(player, profile);
         }
     }
 
@@ -185,8 +240,8 @@ public final class PinGateManager {
             if (alias != null) {
                 player.sendSystemMessage(StaffStyle.infoKey(player, "staffcore.duty.admin_alias_active", alias));
             }
-            DisguiseManager.syncEquipmentForAll(server, player);
-            DisguiseManager.syncAllVanishedEquipmentForViewer(server, player);
+            DisguiseManager.syncVanishVisibilityForAll(server, player);
+            DisguiseManager.syncAllVanishedForViewer(server, player);
             DisguiseManager.refreshAllTabsForViewer(server, player);
             DisguiseManager.refreshTabForAll(server, player);
             return;
@@ -194,8 +249,8 @@ public final class PinGateManager {
 
         // OWNER: unfrozen, normal mode (can toggle /staff or /aduty freely).
         DisguiseManager.removeFromHiddenTeam(server, player);
-        DisguiseManager.syncEquipmentForAll(server, player);
-        DisguiseManager.syncAllVanishedEquipmentForViewer(server, player);
+        DisguiseManager.syncVanishVisibilityForAll(server, player);
+        DisguiseManager.syncAllVanishedForViewer(server, player);
         DisguiseManager.refreshAllTabsForViewer(server, player);
         DisguiseManager.refreshTabForAll(server, player);
     }
@@ -218,7 +273,7 @@ public final class PinGateManager {
             }
             MinecraftServer server = StaffCompat.getServer(player);
             DisguiseManager.removeFromHiddenTeam(server, player);
-            DisguiseManager.syncEquipmentForAll(server, player);
+            DisguiseManager.syncVanishVisibilityForAll(server, player);
             DisguiseManager.refreshTabForAll(server, player);
         }
     }
@@ -247,7 +302,8 @@ public final class PinGateManager {
         player.resetFallDistance();
         MinecraftServer server = StaffCompat.getServer(player);
         DisguiseManager.addToHiddenTeam(server, player);
-        DisguiseManager.syncEquipmentForAll(server, player);
+        DisguiseManager.syncVanishVisibilityForAll(server, player);
+        DisguiseManager.syncAllVanishedForViewer(server, player);
     }
 
     public static void applySilentInvisibility(ServerPlayer player) {
@@ -298,11 +354,32 @@ public final class PinGateManager {
             return;
         }
         long now = System.currentTimeMillis();
+        int timeoutSec = Math.max(10, StaffCoreConfig.get().pinTimeoutSeconds);
+        long timeoutMs = timeoutSec * 1000L;
         for (FreezeSession session : FROZEN.values()) {
             ServerPlayer player = server.getPlayerList().getPlayer(session.uuid);
             if (player == null) {
                 FROZEN.remove(session.uuid);
                 continue;
+            }
+            if ((now - session.lastActivityMs) >= timeoutMs) {
+                FROZEN.remove(session.uuid);
+                if (!session.hadInvisibilityBefore) {
+                    player.removeEffect(MobEffects.INVISIBILITY);
+                }
+                DisguiseManager.removeFromHiddenTeam(server, player);
+                StaffAuditManager.record(
+                        player,
+                        AuditCategory.PIN_FAIL,
+                        "PIN authentication timed out after " + timeoutSec + "s of inactivity"
+                );
+                if (player.connection != null) {
+                    player.connection.disconnect(StaffStyle.errorKey(player, "staffcore.pin.timeout_kick", timeoutSec));
+                }
+                continue;
+            }
+            if (player.containerMenu != player.inventoryMenu) {
+                player.closeContainer();
             }
             enforceAnchor(player, false);
             if (!player.hasEffect(MobEffects.INVISIBILITY)) {
@@ -319,12 +396,13 @@ public final class PinGateManager {
     }
 
     public static boolean handlePinSetup(ServerPlayer player, String rawPin) {
-        StaffProfile profile = StaffProfileManager.get(player);
+        StaffProfile profile = StaffProfileManager.getActive(player);
         FreezeSession session = FROZEN.get(player.getUUID());
         if (profile == null || !profile.isPendingPinSetup() || session == null || session.mode != FreezeMode.SETUP_PIN) {
             player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.pin.not_required"));
             return false;
         }
+        session.lastActivityMs = System.currentTimeMillis();
 
         if (!PinHasher.isValidPin(rawPin)) {
             player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.pin.invalid_format"));
@@ -377,15 +455,16 @@ public final class PinGateManager {
     }
 
     public static boolean handlePinVerify(ServerPlayer player, String rawPin) {
-        StaffProfile profile = StaffProfileManager.get(player);
+        StaffProfile profile = StaffProfileManager.getActive(player);
         FreezeSession session = FROZEN.get(player.getUUID());
         if (profile == null || !profile.isReady() || session == null || session.mode != FreezeMode.VERIFY_PIN) {
             player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.pin.not_required"));
             return false;
         }
+        session.lastActivityMs = System.currentTimeMillis();
 
         MinecraftServer server = StaffCompat.getServer(player);
-        if (PinHasher.verifyPin(player.getUUID(), rawPin, profile.pinHash)) {
+        if (PinHasher.verifyPin(player.getUUID(), rawPin, profile.pinHash, profile.pinSalt)) {
             FROZEN.remove(player.getUUID());
             if (!session.hadInvisibilityBefore) {
                 player.removeEffect(MobEffects.INVISIBILITY);

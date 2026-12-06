@@ -1,0 +1,26 @@
+{
+  "model": {
+    "type": "minecraft:range_dispatch",
+    "property": "minecraft:custom_model_data",
+    "entries": [
+      {
+        "threshold": 4101,
+        "model": {
+          "type": "minecraft:model",
+          "model": "staffcore:item/icon_moder_wrench"
+        }
+      },
+      {
+        "threshold": 4102,
+        "model": {
+          "type": "minecraft:model",
+          "model": "minecraft:item/iron_ingot"
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:model",
+      "model": "minecraft:item/iron_ingot"
+    }
+  }
+}

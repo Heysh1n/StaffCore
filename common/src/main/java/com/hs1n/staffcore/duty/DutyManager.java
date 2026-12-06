@@ -97,7 +97,7 @@ public final class DutyManager {
         if (player == null || !isOnDuty(player)) {
             return false;
         }
-        return !StaffPermissions.isOwnerOrOp(player);
+        return !StaffPermissions.canBypassAntiCheat(player);
     }
 
     public static void onAdminEnterNoAdminMode(ServerPlayer player) {
@@ -113,8 +113,8 @@ public final class DutyManager {
             return false;
         }
         UUID uuid = player.getUUID();
-        StaffProfile profile = StaffProfileManager.get(uuid);
-        if (profile == null || !profile.isReady() || PinGateManager.isFrozen(player)) {
+        StaffProfile profile = StaffProfileManager.getActive(uuid);
+        if (profile == null || !profile.isReady() || !profile.group().isModerationRole() || PinGateManager.isFrozen(player)) {
             player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.duty.not_ready"));
             return false;
         }
@@ -163,7 +163,7 @@ public final class DutyManager {
         ON_DUTY.put(uuid, new DutyState(uuid, player.position(), StaffCompat.getServerLevel(player).dimension()));
 
         DisguiseManager.onEnterDuty(player);
-        DisguiseManager.syncEquipmentForAll(server, player);
+        DisguiseManager.syncVanishVisibilityForAll(server, player);
         DisguiseManager.refreshAllTabsForViewer(server, player);
 
         StaffAuditManager.record(
@@ -189,7 +189,7 @@ public final class DutyManager {
             return false;
         }
         UUID uuid = player.getUUID();
-        StaffProfile profile = StaffProfileManager.get(uuid);
+        StaffProfile profile = StaffProfileManager.getActive(uuid);
 
         // MODER cannot manually exit duty into player mode.
         if (profile != null && profile.group() == StaffGroup.MODER && !disconnecting && !forcedByOwner) {
@@ -207,7 +207,7 @@ public final class DutyManager {
         player.closeContainer();
         player.removeEffect(MobEffects.INVISIBILITY);
         if (!disconnecting) {
-            DisguiseManager.syncEquipmentForAll(StaffCompat.getServer(player), player);
+            DisguiseManager.syncVanishVisibilityForAll(StaffCompat.getServer(player), player);
         }
 
         // Save isolated admin inventory + ender chest before switching back to survival.
@@ -259,8 +259,8 @@ public final class DutyManager {
             PinGateManager.remindFrozen(player);
             return false;
         }
-        StaffProfile profile = StaffProfileManager.get(player);
-        if (profile == null || !profile.isReady()) {
+        StaffProfile profile = StaffProfileManager.getActive(player);
+        if (profile == null || !profile.isReady() || !profile.group().isModerationRole()) {
             player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.duty.not_ready"));
             return false;
         }
@@ -302,14 +302,15 @@ public final class DutyManager {
         if (vanish) {
             VANISHED.add(uuid);
             PinGateManager.applySilentInvisibility(player);
-            DisguiseManager.syncEquipmentForAll(server, player);
+            DisguiseManager.syncVanishVisibilityForAll(server, player);
             if (notify) {
                 player.sendSystemMessage(StaffStyle.successKey(player, "staffcore.duty.vanish_on"));
             }
         } else {
             VANISHED.remove(uuid);
             player.removeEffect(MobEffects.INVISIBILITY);
-            DisguiseManager.syncEquipmentForAll(server, player);
+            DisguiseManager.syncVanishVisibilityForAll(server, player);
+            DisguiseManager.refreshTabForAll(server, player);
             if (notify) {
                 player.sendSystemMessage(StaffStyle.infoKey(player, "staffcore.duty.vanish_off"));
             }

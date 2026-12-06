@@ -4,12 +4,22 @@
   "package": "com.hs1n.staffcore.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "ArmorStandFreezeMixin",
+    "ArmorStandInvoker",
     "ClientboundPlayerInfoUpdatePacketAccessor",
     "DisplayInvoker",
-    "TextDisplayInvoker",
+    "EntityFreezeMountMixin",
+    "EntityVanishMixin",
+    "FishingHookFreezeMixin",
+    "LivingEntityVanishMixin",
+    "PlayerListMixin",
+    "PlayerPacifistAttackMixin",
+    "ProjectilePacifistMixin",
     "ServerCommonPacketListenerImplMixin",
     "ServerGamePacketListenerImplMixin",
-    "PlayerListMixin"
+    "ServerLevelExplosionMixin",
+    "ServerPlayerVanishMixin",
+    "TextDisplayInvoker"
   ],
   "injectors": {
     "defaultRequire": 1

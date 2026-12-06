@@ -1,5 +1,6 @@
 package com.hs1n.staffcore.audit;
 
+import com.hs1n.heynightlib.util.PathSecurity;
 import com.hs1n.staffcore.StaffCore;
 import com.hs1n.staffcore.auth.PinGateManager;
 import com.hs1n.staffcore.compat.StaffCompat;
@@ -42,10 +43,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 public final class StaffAuditManager {
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
+    private static final Pattern PIN_SECRET_PATTERN = Pattern.compile(
+            "(?i)(pinHash|pinSalt)\\s*[:=]\\s*[^\\s,;}\"']+|/([a-z0-9_]+:)?pin\\b[^\\r\\n]*"
+    );
 
     private static final Set<String> PUNISHMENT_COMMANDS = Set.of(
             "ban", "ban-ip", "pardon", "pardon-ip", "kick",
@@ -73,7 +78,11 @@ public final class StaffAuditManager {
             closeWriterLocked();
             RING_BUFFERS.clear();
             NAME_INDEX.clear();
-            auditDir = server.getServerDirectory().resolve("logs").resolve("staff_audit");
+            auditDir = server.getServerDirectory()
+                    .resolve("logs")
+                    .resolve("staff_audit")
+                    .toAbsolutePath()
+                    .normalize();
             try {
                 Files.createDirectories(auditDir);
             } catch (IOException e) {
@@ -95,7 +104,7 @@ public final class StaffAuditManager {
         if (actor == null || category == null) {
             return;
         }
-        StaffProfile profile = StaffProfileManager.get(actor);
+        StaffProfile profile = StaffProfileManager.getActive(actor);
         String groupId = profile != null ? profile.group().name() : "OP";
         ServerLevel level = StaffCompat.getServerLevel(actor);
         AuditEntry entry = new AuditEntry(
@@ -142,7 +151,7 @@ public final class StaffAuditManager {
         if (player == null || rawCommand == null || rawCommand.isBlank()) {
             return;
         }
-        if (StaffProfileManager.get(player) == null) {
+        if (StaffProfileManager.getActive(player) == null) {
             return;
         }
 
@@ -176,7 +185,7 @@ public final class StaffAuditManager {
     }
 
     public static void onDimensionChanged(ServerPlayer player, ResourceKey<Level> from, ResourceKey<Level> to) {
-        if (player == null || StaffProfileManager.get(player) == null) {
+        if (player == null || StaffProfileManager.getActive(player) == null) {
             return;
         }
         DutyManager.markCommandTeleport(player.getUUID());
@@ -192,7 +201,7 @@ public final class StaffAuditManager {
         if (player == null || level == null || pos == null || PinGateManager.isFrozen(player)) {
             return;
         }
-        if (StaffProfileManager.get(player) == null) {
+        if (StaffProfileManager.getActive(player) == null) {
             return;
         }
         BlockEntity be = level.getBlockEntity(pos);
@@ -217,7 +226,7 @@ public final class StaffAuditManager {
         if (player == null || packet == null || PinGateManager.isFrozen(player)) {
             return;
         }
-        if (StaffProfileManager.get(player) == null) {
+        if (StaffProfileManager.getActive(player) == null) {
             return;
         }
         AbstractContainerMenu menu = player.containerMenu;
@@ -326,7 +335,7 @@ public final class StaffAuditManager {
                 if (openWriter == null || !today.equals(openDate)) {
                     closeWriterLocked();
                     Files.createDirectories(dir);
-                    Path logFile = dir.resolve(DATE_FMT.format(today) + ".log");
+                    Path logFile = PathSecurity.resolveSafeChild(dir, DATE_FMT.format(today), ".log");
                     openWriter = Files.newBufferedWriter(
                             logFile,
                             StandardCharsets.UTF_8,
@@ -338,7 +347,7 @@ public final class StaffAuditManager {
                 openWriter.write(entry.toLogLine());
                 openWriter.newLine();
                 openWriter.flush();
-            } catch (IOException e) {
+            } catch (IOException | SecurityException e) {
                 StaffCore.LOGGER.error("Failed to write staff audit log entry", e);
                 closeWriterLocked();
             }
@@ -365,6 +374,10 @@ public final class StaffAuditManager {
     }
 
     private static String sanitize(String raw) {
-        return raw == null ? "" : raw.replace('\n', ' ').replace('\r', ' ').trim();
+        if (raw == null) {
+            return "";
+        }
+        String singleLine = raw.replace('\n', ' ').replace('\r', ' ').trim();
+        return PIN_SECRET_PATTERN.matcher(singleLine).replaceAll("[REDACTED]");
     }
 }

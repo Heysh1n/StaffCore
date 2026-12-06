@@ -1,6 +1,7 @@
 package com.hs1n.staffcore.gui;
 
 import com.hs1n.heynightlib.util.TextFormatter;
+import com.hs1n.staffcore.compat.StaffCompat;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
@@ -63,6 +64,11 @@ public final class GuiItemBuilder {
 
     public GuiItemBuilder glint() {
         stack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+        return this;
+    }
+
+    public GuiItemBuilder customModelData(int customModelData) {
+        StaffCompat.applyCustomModelData(stack, customModelData);
         return this;
     }
 

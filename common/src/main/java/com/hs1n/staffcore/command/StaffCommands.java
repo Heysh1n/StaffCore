@@ -5,12 +5,14 @@ import com.hs1n.staffcore.audit.AuditEntry;
 import com.hs1n.staffcore.audit.StaffAuditManager;
 import com.hs1n.staffcore.auth.ManualFreezeManager;
 import com.hs1n.staffcore.auth.PinGateManager;
+import com.hs1n.staffcore.compat.LuckPermsBridge;
 import com.hs1n.staffcore.compat.ResolvedIdentity;
 import com.hs1n.staffcore.compat.StaffCompat;
 import com.hs1n.staffcore.config.StaffCoreConfig;
 import com.hs1n.staffcore.config.StaffGroup;
 import com.hs1n.staffcore.config.StaffStyle;
 import com.hs1n.staffcore.disguise.DisguiseManager;
+import com.hs1n.staffcore.disguise.MobDisguiseManager;
 import com.hs1n.staffcore.duty.DutyManager;
 import com.hs1n.staffcore.gui.StaffGuiPanels;
 import com.hs1n.staffcore.punish.PunishmentManager;
@@ -52,9 +54,11 @@ public final class StaffCommands {
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         registerSetStaff(dispatcher);
+        registerStaffCoreRoot(dispatcher);
         registerPin(dispatcher);
         registerStaffAndAduty(dispatcher);
         registerVanish(dispatcher);
+        registerFakeChange(dispatcher);
         registerStaffLog(dispatcher);
         registerStaffChat(dispatcher);
         registerFreeze(dispatcher);
@@ -65,7 +69,7 @@ public final class StaffCommands {
 
     private static void registerSetStaff(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("setstaff")
-                .requires(StaffPermissions::isOwnerOrOp)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_SETSTAFF, StaffPermissions::isOwnerOrOp, 4))
                 .then(Commands.literal("bypass")
                         .then(Commands.argument("player", StringArgumentType.word())
                                 .suggests(StaffCommands::suggestStaffAndOnlinePlayers)
@@ -75,8 +79,9 @@ public final class StaffCommands {
                                 .suggests(StaffCommands::suggestStaffNames)
                                 .executes(ctx -> executeSetStaffRemove(ctx.getSource(), StringArgumentType.getString(ctx, "player")))))
                 .then(Commands.literal("resetpin")
+                        .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_RESETPIN, StaffPermissions::isOwnerOrOp, 4))
                         .then(Commands.argument("player", StringArgumentType.word())
-                                .suggests(StaffCommands::suggestStaffNames)
+                                .suggests(StaffCommands::suggestAllKnownStaffNames)
                                 .executes(ctx -> executeSetStaffResetPin(ctx.getSource(), StringArgumentType.getString(ctx, "player")))))
                 .then(Commands.literal("reload")
                         .executes(ctx -> executeReload(ctx.getSource())))
@@ -92,6 +97,27 @@ public final class StaffCommands {
                                         StringArgumentType.getString(ctx, "player"),
                                         StringArgumentType.getString(ctx, "groupId")
                                 )))));
+    }
+
+    private static void registerStaffCoreRoot(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("staffcore")
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_OWNERPANEL, StaffPermissions::isOwnerOrOp, 4)
+                        || StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_RESETPIN, StaffPermissions::isOwnerOrOp, 4)
+                        || StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_SETSTAFF, StaffPermissions::isOwnerOrOp, 4))
+                .then(Commands.literal("resetpin")
+                        .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_RESETPIN, StaffPermissions::isOwnerOrOp, 4))
+                        .then(Commands.argument("player", StringArgumentType.word())
+                                .suggests(StaffCommands::suggestAllKnownStaffNames)
+                                .executes(ctx -> executeSetStaffResetPin(ctx.getSource(), StringArgumentType.getString(ctx, "player")))))
+                .then(Commands.literal("reload")
+                        .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_SETSTAFF, StaffPermissions::isOwnerOrOp, 4))
+                        .executes(ctx -> executeReload(ctx.getSource())))
+                .then(Commands.literal("op")
+                        .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_OWNERPANEL, StaffPermissions::isOwnerOrOp, 4))
+                        .executes(ctx -> openOwnerPanelCommand(ctx.getSource())))
+                .then(Commands.literal("ownerpanel")
+                        .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_OWNERPANEL, StaffPermissions::isOwnerOrOp, 4))
+                        .executes(ctx -> openOwnerPanelCommand(ctx.getSource()))));
     }
 
     private static void registerPin(CommandDispatcher<CommandSourceStack> dispatcher) {
@@ -121,23 +147,51 @@ public final class StaffCommands {
         dispatcher.register(Commands.literal("staff")
                 .executes(ctx -> executeToggleDuty(ctx.getSource()))
                 .then(Commands.literal("vanish")
+                        .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_VANISH, StaffPermissions::isModerOrAbove, 2))
                         .executes(ctx -> executeToggleVanish(ctx.getSource())))
                 .then(Commands.literal("status")
+                        .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_STAFF, StaffPermissions::isModerOrAbove, 2))
                         .executes(ctx -> executeStaffStatus(ctx.getSource()))));
 
         dispatcher.register(Commands.literal("aduty")
-                .requires(StaffPermissions::isAdminOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_ADUTY, StaffPermissions::isAdminOrAbove, 3))
                 .executes(ctx -> executeToggleDuty(ctx.getSource())));
     }
 
     private static void registerVanish(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("vanish")
-                .requires(StaffPermissions::isModerOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_VANISH, StaffPermissions::isModerOrAbove, 2))
                 .executes(ctx -> executeToggleVanish(ctx.getSource())));
 
         dispatcher.register(Commands.literal("v")
-                .requires(StaffPermissions::isModerOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_VANISH, StaffPermissions::isModerOrAbove, 2))
                 .executes(ctx -> executeToggleVanish(ctx.getSource())));
+    }
+
+    private static void registerFakeChange(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("fakechange")
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_FAKECHANGE, StaffPermissions::isModerOrAbove, 2))
+                .executes(ctx -> executeFakeChange(ctx.getSource(), null, null))
+                .then(Commands.argument("newNick", StringArgumentType.word())
+                        .executes(ctx -> executeFakeChange(ctx.getSource(), StringArgumentType.getString(ctx, "newNick"), null))
+                        .then(Commands.argument("skinSource", StringArgumentType.greedyString())
+                                .executes(ctx -> executeFakeChange(
+                                        ctx.getSource(),
+                                        StringArgumentType.getString(ctx, "newNick"),
+                                        StringArgumentType.getString(ctx, "skinSource")
+                                )))));
+
+        dispatcher.register(Commands.literal("fc")
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_FAKECHANGE, StaffPermissions::isModerOrAbove, 2))
+                .executes(ctx -> executeFakeChange(ctx.getSource(), null, null))
+                .then(Commands.argument("newNick", StringArgumentType.word())
+                        .executes(ctx -> executeFakeChange(ctx.getSource(), StringArgumentType.getString(ctx, "newNick"), null))
+                        .then(Commands.argument("skinSource", StringArgumentType.greedyString())
+                                .executes(ctx -> executeFakeChange(
+                                        ctx.getSource(),
+                                        StringArgumentType.getString(ctx, "newNick"),
+                                        StringArgumentType.getString(ctx, "skinSource")
+                                )))));
     }
 
     private static void registerStaffLog(CommandDispatcher<CommandSourceStack> dispatcher) {
@@ -189,13 +243,13 @@ public final class StaffCommands {
 
     private static void registerFreeze(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("freeze")
-                .requires(StaffPermissions::isModerOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_FREEZE, StaffPermissions::isModerOrAbove, 2))
                 .then(Commands.argument("player", StringArgumentType.word())
                         .suggests(StaffCommands::suggestOnlinePlayers)
                         .executes(ctx -> executeFreeze(ctx.getSource(), StringArgumentType.getString(ctx, "player"), true))));
 
         dispatcher.register(Commands.literal("unfreeze")
-                .requires(StaffPermissions::isModerOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_FREEZE, StaffPermissions::isModerOrAbove, 2))
                 .then(Commands.argument("player", StringArgumentType.word())
                         .suggests(StaffCommands::suggestOnlinePlayers)
                         .executes(ctx -> executeFreeze(ctx.getSource(), StringArgumentType.getString(ctx, "player"), false))));
@@ -203,16 +257,26 @@ public final class StaffCommands {
 
     private static void registerDemorgan(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("demorgan")
-                .requires(StaffPermissions::isAdminOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_DEMORGAN, StaffPermissions::isAdminOrAbove, 3))
                 .then(Commands.literal("tp")
-                        .requires(StaffPermissions::isOwnerOrOp)
+                        .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_DEMORGAN_TP, StaffPermissions::isOwnerOrOp, 4))
                         .executes(ctx -> {
                             ServerPlayer player = ctx.getSource().getPlayer();
                             if (player == null) {
                                 ctx.getSource().sendFailure(StaffStyle.errorKey(ctx.getSource(), "staffcore.common.player_only"));
                                 return 0;
                             }
-                            return PunishmentManager.teleportToDemorgan(player) ? 1 : 0;
+                            return PunishmentManager.teleportToDemorganOrBack(player) ? 1 : 0;
+                        }))
+                .then(Commands.literal("back")
+                        .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_DEMORGAN_TP, StaffPermissions::isOwnerOrOp, 4))
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayer();
+                            if (player == null) {
+                                ctx.getSource().sendFailure(StaffStyle.errorKey(ctx.getSource(), "staffcore.common.player_only"));
+                                return 0;
+                            }
+                            return PunishmentManager.returnFromDemorganTp(player) ? 1 : 0;
                         }))
                 .then(Commands.argument("player", StringArgumentType.word())
                         .suggests(StaffCommands::suggestOnlinePlayers)
@@ -226,7 +290,7 @@ public final class StaffCommands {
                                         ))))));
 
         dispatcher.register(Commands.literal("undemorgan")
-                .requires(StaffPermissions::isAdminOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_DEMORGAN, StaffPermissions::isAdminOrAbove, 3))
                 .then(Commands.argument("player", StringArgumentType.word())
                         .suggests(StaffCommands::suggestDemorganPrisoners)
                         .executes(ctx -> executeUnDemorgan(
@@ -244,7 +308,7 @@ public final class StaffCommands {
 
     private static void registerPacifist(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("pacifist")
-                .requires(StaffPermissions::isAdminOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_PACIFIST, StaffPermissions::isAdminOrAbove, 3))
                 .then(Commands.argument("player", StringArgumentType.word())
                         .suggests(StaffCommands::suggestOnlinePlayers)
                         .executes(ctx -> executePacifist(
@@ -260,7 +324,7 @@ public final class StaffCommands {
                                 )))));
 
         dispatcher.register(Commands.literal("unpacifist")
-                .requires(StaffPermissions::isAdminOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_PACIFIST, StaffPermissions::isAdminOrAbove, 3))
                 .then(Commands.argument("player", StringArgumentType.word())
                         .suggests(StaffCommands::suggestOnlinePlayers)
                         .executes(ctx -> executeUnPacifist(
@@ -270,20 +334,21 @@ public final class StaffCommands {
     }
 
     private static void registerGuiPanels(CommandDispatcher<CommandSourceStack> dispatcher) {
-        dispatcher.register(Commands.literal("mp")
-                .requires(StaffPermissions::isModerOrAbove)
-                .executes(ctx -> {
-                    ServerPlayer player = ctx.getSource().getPlayer();
-                    if (player == null) {
-                        ctx.getSource().sendFailure(StaffStyle.errorKey(ctx.getSource(), "staffcore.common.player_only"));
-                        return 0;
-                    }
-                    StaffGuiPanels.openModerPanel(player, 0);
-                    return 1;
-                }));
+        // Unified MediaPanel (Page 1: MobDisguise) & TrollPanel (Page 2: Troll Actions for MODER+)
+        registerMediaPanelCommand(dispatcher, "mediapanel");
+        registerMediaPanelCommand(dispatcher, "mp");
+
+        // Moderator Panel (/moderpanel & /modpanel)
+        dispatcher.register(Commands.literal("moderpanel")
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_MP, StaffPermissions::isModerOrAbove, 2))
+                .executes(ctx -> openModerPanelCommand(ctx.getSource())));
+
+        dispatcher.register(Commands.literal("modpanel")
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_MP, StaffPermissions::isModerOrAbove, 2))
+                .executes(ctx -> openModerPanelCommand(ctx.getSource())));
 
         dispatcher.register(Commands.literal("ap")
-                .requires(StaffPermissions::isAdminOrAbove)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_AP, StaffPermissions::isAdminOrAbove, 3))
                 .executes(ctx -> {
                     ServerPlayer player = ctx.getSource().getPlayer();
                     if (player == null) {
@@ -295,7 +360,7 @@ public final class StaffCommands {
                 }));
 
         dispatcher.register(Commands.literal("mt")
-                .requires(StaffPermissions::isAdminOrAbove)
+                .requires(StaffPermissions::canUseTrollPanel)
                 .executes(ctx -> {
                     ServerPlayer player = ctx.getSource().getPlayer();
                     if (player == null) {
@@ -308,12 +373,57 @@ public final class StaffCommands {
 
         // Strictly namespaced with staffcore: — never collides with vanilla /op
         dispatcher.register(Commands.literal("staffcore:ownerpanel")
-                .requires(StaffPermissions::isOwnerOrOp)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_OWNERPANEL, StaffPermissions::isOwnerOrOp, 4))
                 .executes(ctx -> openOwnerPanelCommand(ctx.getSource())));
 
         dispatcher.register(Commands.literal("staffcore:op")
-                .requires(StaffPermissions::isOwnerOrOp)
+                .requires(s -> StaffPermissions.hasCommandPermission(s, StaffPermissions.CMD_OWNERPANEL, StaffPermissions::isOwnerOrOp, 4))
                 .executes(ctx -> openOwnerPanelCommand(ctx.getSource())));
+    }
+
+    private static void registerMediaPanelCommand(CommandDispatcher<CommandSourceStack> dispatcher, String literal) {
+        dispatcher.register(Commands.literal(literal)
+                .requires(StaffPermissions::canUseMediaPanel)
+                .executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayer();
+                    if (player == null) {
+                        ctx.getSource().sendFailure(StaffStyle.errorKey(ctx.getSource(), "staffcore.common.player_only"));
+                        return 0;
+                    }
+                    StaffGuiPanels.openMediaPanel(player);
+                    return 1;
+                })
+                .then(Commands.literal("reset")
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayer();
+                            if (player == null) {
+                                ctx.getSource().sendFailure(StaffStyle.errorKey(ctx.getSource(), "staffcore.common.player_only"));
+                                return 0;
+                            }
+                            MobDisguiseManager.clearDisguise(player, true);
+                            return 1;
+                        }))
+                .then(Commands.literal("troll")
+                        .requires(StaffPermissions::canUseTrollPanel)
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayer();
+                            if (player == null) {
+                                ctx.getSource().sendFailure(StaffStyle.errorKey(ctx.getSource(), "staffcore.common.player_only"));
+                                return 0;
+                            }
+                            StaffGuiPanels.openMediaTrollSelector(player, 0);
+                            return 1;
+                        })));
+    }
+
+    private static int openModerPanelCommand(CommandSourceStack source) {
+        ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            source.sendFailure(StaffStyle.errorKey(source, "staffcore.common.player_only"));
+            return 0;
+        }
+        StaffGuiPanels.openModerPanel(player, 0);
+        return 1;
     }
 
     private static int openOwnerPanelCommand(CommandSourceStack source) {
@@ -341,43 +451,28 @@ public final class StaffCommands {
         }
 
         ResolvedIdentity identity = resolved.get();
-        ServerPlayer onlineTarget = server.getPlayerList().getPlayer(identity.uuid());
-        if (onlineTarget != null) {
-            if (DutyManager.isOnDuty(onlineTarget)) {
-                DutyManager.exitDuty(onlineTarget, false, true);
-            } else if (DutyManager.isVanished(identity.uuid())) {
-                DutyManager.setVanished(onlineTarget, false, false);
-            }
-            PinGateManager.unfreezeForRemoval(onlineTarget);
-            DisguiseManager.onExitDutyComplete(onlineTarget);
-        }
-        StaffChatManager.clear(identity.uuid());
-
         String actorName = source.getTextName();
-        StaffProfileManager.assignStaff(identity.uuid(), identity.name(), group, actorName);
-        StaffAuditManager.recordForTarget(
-                identity.uuid(),
-                identity.name(),
-                group.name(),
-                AuditCategory.STAFF_CHANGE,
-                "Assigned to " + group.name() + " (stage=0 PENDING_PIN_SETUP) by " + actorName
+        StaffProfile updated = StaffProfileManager.assignOrUpdateRole(
+                server, identity.uuid(), identity.name(), group, actorName, true
         );
 
-        source.sendSuccess(() -> StaffStyle.successKey(source, "staffcore.setstaff.assigned", identity.name(), group.name()), true);
-        if (onlineTarget != null) {
-            onlineTarget.sendSystemMessage(StaffStyle.infoKey(onlineTarget, "staffcore.setstaff.assigned_target", group.name()));
-            DisguiseManager.refreshTabForAll(server, onlineTarget);
+        String feedbackKey = (group == StaffGroup.MEDIA || updated.hasPin())
+                ? "staffcore.setstaff.rank_updated"
+                : "staffcore.setstaff.assigned";
+        source.sendSuccess(() -> StaffStyle.successKey(source, feedbackKey, identity.name(), group.name()), true);
+        if (LuckPermsBridge.isSyncEnabled()) {
+            source.sendSuccess(() -> StaffStyle.infoKey(source, "staffcore.setstaff.lp_synced", identity.name(), group.name().toLowerCase(java.util.Locale.ROOT)), false);
         }
         return 1;
     }
 
     private static int executeSetStaffBypass(CommandSourceStack source, String playerArg) {
         MinecraftServer server = source.getServer();
-        StaffProfile profile = StaffProfileManager.findByName(playerArg);
+        StaffProfile profile = StaffProfileManager.findActiveByName(playerArg);
         if (profile == null) {
             Optional<ResolvedIdentity> resolved = StaffProfileManager.resolvePlayer(server, playerArg);
             if (resolved.isPresent()) {
-                profile = StaffProfileManager.get(resolved.get().uuid());
+                profile = StaffProfileManager.getActive(resolved.get().uuid());
             }
         }
         if (profile == null || profile.uuidValue() == null) {
@@ -411,11 +506,11 @@ public final class StaffCommands {
 
     private static int executeSetStaffRemove(CommandSourceStack source, String playerArg) {
         MinecraftServer server = source.getServer();
-        StaffProfile profile = StaffProfileManager.findByName(playerArg);
+        StaffProfile profile = StaffProfileManager.findActiveByName(playerArg);
         if (profile == null) {
             Optional<ResolvedIdentity> resolved = StaffProfileManager.resolvePlayer(server, playerArg);
             if (resolved.isPresent()) {
-                profile = StaffProfileManager.get(resolved.get().uuid());
+                profile = StaffProfileManager.getActive(resolved.get().uuid());
             }
         }
         if (profile == null || profile.uuidValue() == null) {
@@ -426,39 +521,24 @@ public final class StaffCommands {
         UUID targetUuid = profile.uuidValue();
         String removedName = profile.realName;
         String removedGroup = profile.group().name();
-        ServerPlayer onlineTarget = server.getPlayerList().getPlayer(targetUuid);
-        if (onlineTarget != null) {
-            if (DutyManager.isOnDuty(onlineTarget)) {
-                DutyManager.exitDuty(onlineTarget, false, true);
-            } else if (DutyManager.isVanished(targetUuid)) {
-                DutyManager.setVanished(onlineTarget, false, false);
-            }
-            PinGateManager.unfreezeForRemoval(onlineTarget);
-            DisguiseManager.onExitDutyComplete(onlineTarget);
-        }
-        StaffChatManager.clear(targetUuid);
-
-        StaffProfileManager.removeStaff(targetUuid);
-        StaffAuditManager.recordForTarget(
-                targetUuid,
-                removedName,
-                removedGroup,
-                AuditCategory.STAFF_CHANGE,
-                "Removed from staff (" + removedGroup + ") by " + source.getTextName()
-        );
-
-        if (onlineTarget != null) {
-            onlineTarget.sendSystemMessage(StaffStyle.infoKey(onlineTarget, "staffcore.setstaff.removed_target", removedGroup));
-            DisguiseManager.refreshTabForAll(server, onlineTarget);
-        }
+        StaffProfileManager.demoteToPlayer(server, targetUuid, source.getTextName(), true);
 
         source.sendSuccess(() -> StaffStyle.successKey(source, "staffcore.setstaff.removed", removedName, removedGroup), true);
+        if (LuckPermsBridge.isSyncEnabled()) {
+            source.sendSuccess(() -> StaffStyle.infoKey(source, "staffcore.setstaff.lp_removed", removedName), false);
+        }
         return 1;
     }
 
     private static int executeSetStaffResetPin(CommandSourceStack source, String playerArg) {
         MinecraftServer server = source.getServer();
         StaffProfile profile = StaffProfileManager.findByName(playerArg);
+        if (profile == null) {
+            Optional<ResolvedIdentity> resolved = StaffProfileManager.resolvePlayer(server, playerArg);
+            if (resolved.isPresent()) {
+                profile = StaffProfileManager.get(resolved.get().uuid());
+            }
+        }
         if (profile == null || profile.uuidValue() == null) {
             source.sendFailure(StaffStyle.errorKey(source, "staffcore.common.profile_not_found", playerArg));
             return 0;
@@ -474,6 +554,9 @@ public final class StaffCommands {
                 DutyManager.exitDuty(online, false, true);
             }
             online.sendSystemMessage(StaffStyle.infoKey(online, "staffcore.pin.reset_target"));
+            if (profile.isActiveStaff()) {
+                PinGateManager.requirePinSetup(online, profile);
+            }
         }
         StaffAuditManager.recordForTarget(
                 targetUuid, targetName, groupName, AuditCategory.STAFF_CHANGE,
@@ -513,6 +596,53 @@ public final class StaffCommands {
         return 1;
     }
 
+    private static int executeFakeChange(CommandSourceStack source, String requestedNick, String skinSource) {
+        ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            source.sendFailure(StaffStyle.errorKey(source, "staffcore.common.player_only"));
+            return 0;
+        }
+        if (PinGateManager.isFrozen(player)) {
+            PinGateManager.remindFrozen(player);
+            return 0;
+        }
+        DisguiseManager.FakeChangeResult result = DisguiseManager.changeFakeNick(player, requestedNick, skinSource);
+        return switch (result.status()) {
+            case SUCCESS -> {
+                StaffAuditManager.record(
+                        player,
+                        AuditCategory.COMMAND,
+                        "Changed fake nickname: "
+                                + (result.previousNick() != null ? result.previousNick() : "none")
+                                + " -> " + result.newNick()
+                                + (result.skinLookupStarted() ? " [skinLookup=true]" : " [skinUntouched=true]")
+                );
+                if (result.skinLookupStarted()) {
+                    player.sendSystemMessage(StaffStyle.successKey(player, "staffcore.fakechange.changed_skin_loading", result.newNick()));
+                } else {
+                    player.sendSystemMessage(StaffStyle.successKey(player, "staffcore.fakechange.changed", result.newNick()));
+                }
+                yield 1;
+            }
+            case NOT_DISGUISED -> {
+                player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.fakechange.not_disguised"));
+                yield 0;
+            }
+            case INVALID_NICK -> {
+                player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.fakechange.invalid_nick", result.newNick()));
+                yield 0;
+            }
+            case CONFLICT -> {
+                player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.fakechange.conflict", result.newNick()));
+                yield 0;
+            }
+            case INVALID_SKIN_SOURCE -> {
+                player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.fakechange.invalid_skin_source", result.newNick()));
+                yield 0;
+            }
+        };
+    }
+
     private static int executeStaffStatus(CommandSourceStack source) {
         ServerPlayer viewer = source.getPlayer();
         if (viewer != null && PinGateManager.isFrozen(viewer)) {
@@ -528,8 +658,11 @@ public final class StaffCommands {
         source.sendSuccess(() -> StaffStyle.infoKey(source, "staffcore.status.header"), false);
         int count = 0;
 
-        // ONLY iterate explicitly listed staff_profiles — Hidden OP NEVER appears!
-        for (StaffProfile profile : StaffProfileManager.getAllSorted()) {
+        // ONLY iterate active moderation staff profiles — Hidden OP, MEDIA & archived staff NEVER appear!
+        for (StaffProfile profile : StaffProfileManager.getAllActiveSorted()) {
+            if (!profile.group().isModerationRole()) {
+                continue;
+            }
             UUID id = profile.uuidValue();
             if (id == null) {
                 continue;
@@ -545,7 +678,7 @@ public final class StaffCommands {
             DutyManager.AdminStatus status = DutyManager.getAdminStatus(server, id);
             MutableComponent line = Component.literal(" - ")
                     .withStyle(Style.EMPTY.withColor(StaffStyle.secondaryColor()))
-                    .append(StaffStyle.rolePrefixComponent(profile.group()))
+                    .append(StaffStyle.resolvePrefixComponent(id, profile.group()))
                     .append(Component.literal(" " + profile.realName + " ")
                             .withStyle(Style.EMPTY.withColor(StaffStyle.accentColor())))
                     .append(Component.literal("[" + status.name() + "]")
@@ -651,7 +784,10 @@ public final class StaffCommands {
             source.sendFailure(StaffStyle.errorKey(source, "staffcore.common.player_not_found", playerArg));
             return 0;
         }
-        if (!StaffPermissions.canPunishTarget(source, target)) {
+        if (!StaffPermissions.canPunishTarget(source, target)
+                || (freeze && !StaffPermissions.isOwnerOrOp(source)
+                && !StaffPermissions.isHiddenOp(target)
+                && StaffPermissions.hasBypass(target, StaffPermissions.BYPASS_FREEZE))) {
             source.sendFailure(StaffStyle.errorKey(source, "staffcore.common.cannot_target", StaffCompat.getPlayerName(target)));
             return 0;
         }
@@ -689,7 +825,10 @@ public final class StaffCommands {
         MinecraftServer server = source.getServer();
         ServerPlayer online = server.getPlayerList().getPlayerByName(playerArg);
         if (online != null) {
-            if (!StaffPermissions.canPunishTarget(source, online)) {
+            if (!StaffPermissions.canPunishTarget(source, online)
+                    || (!StaffPermissions.isOwnerOrOp(source)
+                    && !StaffPermissions.isHiddenOp(online)
+                    && StaffPermissions.hasBypass(online, StaffPermissions.BYPASS_PACIFIST))) {
                 source.sendFailure(StaffStyle.errorKey(source, "staffcore.common.cannot_target", StaffCompat.getPlayerName(online)));
                 return 0;
             }
@@ -744,6 +883,19 @@ public final class StaffCommands {
             SuggestionsBuilder builder
     ) {
         Set<String> names = new LinkedHashSet<>();
+        for (StaffProfile profile : StaffProfileManager.getAllActive()) {
+            if (profile.realName != null && !profile.realName.isBlank()) {
+                names.add(profile.realName);
+            }
+        }
+        return SharedSuggestionProvider.suggest(names, builder);
+    }
+
+    private static CompletableFuture<Suggestions> suggestAllKnownStaffNames(
+            CommandContext<CommandSourceStack> ctx,
+            SuggestionsBuilder builder
+    ) {
+        Set<String> names = new LinkedHashSet<>();
         for (StaffProfile profile : StaffProfileManager.getAll()) {
             if (profile.realName != null && !profile.realName.isBlank()) {
                 names.add(profile.realName);
@@ -763,7 +915,7 @@ public final class StaffCommands {
                 names.add(StaffCompat.getPlayerName(player));
             }
         }
-        for (StaffProfile profile : StaffProfileManager.getAll()) {
+        for (StaffProfile profile : StaffProfileManager.getAllActive()) {
             if (profile.realName != null && !profile.realName.isBlank()) {
                 names.add(profile.realName);
             }

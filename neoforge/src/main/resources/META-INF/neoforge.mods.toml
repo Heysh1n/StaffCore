@@ -4,6 +4,7 @@ license = "MIT"
 
 [[mods]]
 modId = "staffcore"
+logoFile = "assets/staffcore/icon.png"
 version = "${version}"
 displayName = "StaffCore"
 authors = "hs1n"

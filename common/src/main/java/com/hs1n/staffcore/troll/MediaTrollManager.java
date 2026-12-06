@@ -6,6 +6,7 @@ import com.hs1n.staffcore.compat.StaffCompat;
 import com.hs1n.staffcore.config.StaffStyle;
 import com.hs1n.staffcore.disguise.DisguiseManager;
 import com.hs1n.staffcore.i18n.StaffLang;
+import com.hs1n.staffcore.staff.StaffPermissions;
 import it.unimi.dsi.fastutil.ints.IntList;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
@@ -93,6 +94,14 @@ public final class MediaTrollManager {
 
     public static void execute(ServerPlayer actor, ServerPlayer target, TrollAction action) {
         if (actor == null || target == null || action == null) {
+            return;
+        }
+        if (!StaffPermissions.canUseTrollPanel(actor)) {
+            actor.sendSystemMessage(StaffStyle.errorKey(actor, "staffcore.common.no_permission"));
+            return;
+        }
+        if (!StaffPermissions.canTrollTarget(actor, target)) {
+            actor.sendSystemMessage(StaffStyle.errorKey(actor, "staffcore.common.cannot_target", StaffCompat.getPlayerName(target)));
             return;
         }
         ServerLevel level = StaffCompat.getServerLevel(target);

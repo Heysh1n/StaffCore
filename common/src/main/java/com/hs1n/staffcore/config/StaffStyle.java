@@ -1,5 +1,6 @@
 package com.hs1n.staffcore.config;
 
+import com.hs1n.heynightlib.permission.PermissionService;
 import com.hs1n.heynightlib.util.TextFormatter;
 import com.hs1n.staffcore.i18n.StaffLang;
 import com.hs1n.staffcore.staff.StaffProfile;
@@ -10,6 +11,8 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.server.level.ServerPlayer;
+
+import java.util.UUID;
 
 public final class StaffStyle {
     private StaffStyle() {
@@ -116,6 +119,33 @@ public final class StaffStyle {
         return TextFormatter.parse("<" + roleHex(group) + "><bold>" + raw + "</bold>");
     }
 
+    /**
+     * Resolves the active prefix for a staff member on duty: uses LuckPerms prefix when
+     * {@code useLuckPermsPrefixes = true} and a non-blank prefix is configured, otherwise
+     * falls back to the configured StaffCore role prefix.
+     */
+    public static MutableComponent resolvePrefixComponent(UUID playerId, StaffGroup group) {
+        StaffCoreConfig cfg = StaffCoreConfig.get();
+        if (cfg.useLuckPermsPrefixes && playerId != null) {
+            String lpPrefix = PermissionService.getPrefix(playerId);
+            if (lpPrefix != null && !lpPrefix.isBlank()) {
+                return TextFormatter.parse(lpPrefix.trim());
+            }
+        }
+        return rolePrefixComponent(group);
+    }
+
+    public static String resolvePrefixRaw(UUID playerId, StaffGroup group) {
+        StaffCoreConfig cfg = StaffCoreConfig.get();
+        if (cfg.useLuckPermsPrefixes && playerId != null) {
+            String lpPrefix = PermissionService.getPrefix(playerId);
+            if (lpPrefix != null && !lpPrefix.isBlank()) {
+                return lpPrefix.trim();
+            }
+        }
+        return group != null ? rolePrefixText(group) : "";
+    }
+
     public static MutableComponent disguiseNameComponent(StaffGroup group) {
         String raw = roleDisguiseText(group);
         if (containsMarkup(raw)) {
@@ -137,25 +167,38 @@ public final class StaffStyle {
     }
 
     public static Component maskedAliasComponent(String alias) {
-        return TextFormatter.parse("<white>" + alias);
+        return Component.literal(alias).withStyle(ChatFormatting.WHITE);
+    }
+
+    /**
+     * Compact format seen by MODER+ for an ADMIN outside duty (NO_ADMIN) with fake nickname:
+     * {@code <ThemeColor>RealName &7(FakeName)} — no rank prefix, no status tags.
+     */
+    public static Component noAdminMaskedForStaff(StaffProfile profile, String fakeName) {
+        return Component.literal(profile.realName)
+                .withStyle(Style.EMPTY.withColor(accentColor()).withBold(false))
+                .append(TextFormatter.parse(" &7(" + fakeName + ")"));
+    }
+
+    /**
+     * Format for an ON_DUTY staff member (without [ON_DUTY] / [NO_ADMIN] status tags):
+     * {@code [RankOrLuckPermsPrefix] <ThemeColor>RealName}.
+     */
+    public static Component onDutyDisplay(StaffProfile profile, boolean awaitingPin) {
+        MutableComponent line = resolvePrefixComponent(profile.uuidValue(), profile.group())
+                .append(Component.literal(" " + profile.realName)
+                        .withStyle(Style.EMPTY.withColor(accentColor()).withBold(false)));
+        if (awaitingPin) {
+            line.append(TextFormatter.parse(" <" + errorHex() + "><bold>[PIN]</bold>"));
+        }
+        return line;
     }
 
     public static Component seniorTabDisplay(StaffProfile profile, boolean onDuty, boolean awaitingPin, String alias) {
-        StaffGroup group = profile.group();
-        MutableComponent line = rolePrefixComponent(group)
-                .append(Component.literal(" " + profile.realName)
-                        .withStyle(Style.EMPTY.withColor(accentColor()).withBold(false)));
-        if (alias != null && !alias.isBlank() && !onDuty) {
-            line.append(TextFormatter.parse(" <gray>(" + alias + ")"));
+        if (!onDuty && alias != null && !alias.isBlank()) {
+            return noAdminMaskedForStaff(profile, alias);
         }
-        if (awaitingPin) {
-            line.append(TextFormatter.parse(" <" + errorHex() + "><bold>[PIN]</bold>"));
-        } else if (onDuty) {
-            line.append(TextFormatter.parse(" <" + successHex() + "><bold>[ON_DUTY]</bold>"));
-        } else {
-            line.append(TextFormatter.parse(" <" + secondaryHex() + ">[NO_ADMIN]"));
-        }
-        return line;
+        return onDutyDisplay(profile, awaitingPin);
     }
 
     public static Component regularDisguisedChat(StaffGroup group, Component message) {
@@ -172,21 +215,17 @@ public final class StaffStyle {
     }
 
     public static Component seniorMaskedChat(StaffProfile profile, String fakeName, Component message) {
-        return Component.literal("<" + fakeName + "> ")
-                .withStyle(ChatFormatting.GRAY)
-                .append(TextFormatter.parse("<" + accentHex() + ">[" + profile.realName + "] "))
+        return Component.empty()
+                .append(noAdminMaskedForStaff(profile, fakeName))
+                .append(TextFormatter.parse("<" + secondaryHex() + "> \u00BB "))
                 .append(message.copy().withStyle(ChatFormatting.WHITE));
     }
 
     public static Component seniorDisguisedChat(StaffProfile profile, boolean onDuty, Component message) {
-        StaffGroup group = profile.group();
-        MutableComponent out = Component.empty()
-                .append(rolePrefixComponent(group))
-                .append(Component.literal(" " + profile.realName).withStyle(Style.EMPTY.withColor(accentColor())));
-        if (onDuty) {
-            out.append(TextFormatter.parse(" <" + successHex() + ">[ON_DUTY]"));
-        }
-        return out.append(TextFormatter.parse("<" + secondaryHex() + "> \u00BB "))
+        return Component.empty()
+                .append(resolvePrefixComponent(profile.uuidValue(), profile.group()))
+                .append(Component.literal(" " + profile.realName).withStyle(Style.EMPTY.withColor(accentColor())))
+                .append(TextFormatter.parse("<" + secondaryHex() + "> \u00BB "))
                 .append(message.copy().withStyle(ChatFormatting.WHITE));
     }
 

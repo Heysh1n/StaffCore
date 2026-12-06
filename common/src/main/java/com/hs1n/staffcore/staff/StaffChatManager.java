@@ -101,7 +101,7 @@ public final class StaffChatManager {
         String senderName = "CONSOLE";
         if (sender != null) {
             senderName = StaffCompat.getPlayerName(sender);
-            StaffProfile profile = StaffProfileManager.get(sender);
+            StaffProfile profile = StaffProfileManager.getActive(sender);
             if (profile != null) {
                 group = profile.group();
             } else if (StaffPermissions.isOwnerOrOp(sender)) {
@@ -119,7 +119,7 @@ public final class StaffChatManager {
         }
         server.sendSystemMessage(formatted);
 
-        if (sender != null && StaffProfileManager.get(sender) != null) {
+        if (sender != null && StaffProfileManager.getActive(sender) != null) {
             StaffAuditManager.record(sender, AuditCategory.STAFF_CHAT, trimmed);
         }
     }

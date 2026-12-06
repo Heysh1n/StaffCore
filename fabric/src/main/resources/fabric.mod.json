@@ -8,6 +8,7 @@
     "hs1n"
   ],
   "license": "MIT",
+  "icon": "assets/staffcore/icon.png",
   "environment": "*",
   "entrypoints": {
     "main": [

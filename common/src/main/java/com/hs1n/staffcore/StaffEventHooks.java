@@ -7,6 +7,7 @@ import com.hs1n.staffcore.command.StaffCommands;
 import com.hs1n.staffcore.compat.StaffCompat;
 import com.hs1n.staffcore.config.StaffStyle;
 import com.hs1n.staffcore.disguise.DisguiseManager;
+import com.hs1n.staffcore.disguise.MobDisguiseManager;
 import com.hs1n.staffcore.duty.DutyManager;
 import com.hs1n.staffcore.gui.StaffGuiMenu;
 import com.hs1n.staffcore.punish.PunishmentManager;
@@ -48,7 +49,10 @@ public final class StaffEventHooks {
             StaffAuditManager.init(server);
         });
 
-        LifecycleEvent.SERVER_STARTED.register(PunishmentManager::configureDemorganLevel);
+        LifecycleEvent.SERVER_STARTED.register(server -> {
+            PunishmentManager.configureDemorganLevel(server);
+            com.hs1n.staffcore.compat.StaffPlaceholders.register(server);
+        });
 
         LifecycleEvent.SERVER_LEVEL_LOAD.register(PunishmentManager::configureDemorganLevel);
 
@@ -56,6 +60,7 @@ public final class StaffEventHooks {
             DutyManager.onServerStopping(server);
             ManualFreezeManager.onServerStopping(server);
             DisguiseManager.onServerStopping(server);
+            MobDisguiseManager.clearAll();
             MediaTrollManager.clearAll();
             StaffChatManager.clearAll();
             StaffAuditManager.flushAndClose();
@@ -64,6 +69,7 @@ public final class StaffEventHooks {
         LifecycleEvent.SERVER_STOPPED.register(server -> {
             PinGateManager.clearAll();
             ManualFreezeManager.clearAll();
+            MobDisguiseManager.clearAll();
             StaffChatManager.clearAll();
             StaffProfileManager.clear();
             PlayerRecordManager.clear();
@@ -81,6 +87,8 @@ public final class StaffEventHooks {
             PinGateManager.onPlayerQuit(player);
             ManualFreezeManager.onPlayerQuit(player);
             DisguiseManager.onPlayerQuit(player);
+            MobDisguiseManager.onPlayerQuit(player);
+            PunishmentManager.onPlayerQuit(player);
             StaffChatManager.onPlayerQuit(player);
         });
 
@@ -130,19 +138,29 @@ public final class StaffEventHooks {
                 return EventResult.interruptFalse();
             }
 
-            if (PunishmentManager.isInDemorganSentence(player.getUUID()) && !StaffPermissions.isOwnerOrOp(player)) {
-                if (!"aa".equals(root) && !"adminchat".equals(root) && !"chat".equals(root) && !"pin".equals(root)) {
-                    player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.command_blocked"));
-                    return EventResult.interruptFalse();
-                }
+            if (PunishmentManager.shouldBlockDemorganCommand(player, rawCommand)) {
+                player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.command_blocked"));
+                return EventResult.interruptFalse();
             }
 
             StaffAuditManager.onCommandPerformed(player, rawCommand);
             return EventResult.pass();
         });
 
-        // Damage protection: frozen players, Demorgan prisoners, and Pacifist PvP block
+        // Demorgan natural & unauthorized mob/crystal spawn guard
+        StaffCompat.registerDemorganMobSpawnGuard(PunishmentManager::isDemorganLevel);
+        EntityEvent.ADD.register((entity, level) -> {
+            if (PunishmentManager.shouldBlockDemorganEntityAdd(entity, level)) {
+                return EventResult.interruptFalse();
+            }
+            return EventResult.pass();
+        });
+
+        // Damage protection: Demorgan explosions, frozen players, Demorgan prisoners, and Pacifist PvP block
         EntityEvent.LIVING_HURT.register((entity, source, amount) -> {
+            if (PunishmentManager.isExplosionDamageInDemorgan(entity, source)) {
+                return EventResult.interruptFalse();
+            }
             if (entity instanceof ServerPlayer victim) {
                 if (PinGateManager.isAnyFreezeActive(victim)) {
                     return EventResult.interruptFalse();
@@ -198,15 +216,14 @@ public final class StaffEventHooks {
                     return EventResult.interruptFalse();
                 }
                 if (target instanceof ServerPlayer victim
-                        && (PunishmentManager.isPacifist(sp) || PunishmentManager.isPacifist(victim))) {
-                    sp.sendSystemMessage(StaffStyle.errorKey(sp, "staffcore.pacifist.pvp_blocked"), true);
+                        && PunishmentManager.shouldBlockPacifistMeleeAttack(sp, victim)) {
                     return EventResult.interruptFalse();
                 }
             }
             return EventResult.pass();
         });
 
-        InteractionEvent.RIGHT_CLICK_BLOCK.register((player, hand, pos, face) -> {
+        StaffCompat.registerRightClickBlock((player, hand, pos, face) -> {
             if (player instanceof ServerPlayer sp) {
                 if (PinGateManager.isAnyFreezeActive(sp)) {
                     PinGateManager.remindFrozen(sp);
@@ -215,6 +232,15 @@ public final class StaffEventHooks {
                 ServerLevel sl = StaffCompat.getServerLevel(sp);
                 BlockState state = sl.getBlockState(pos);
                 ItemStack held = sp.getItemInHand(hand);
+
+                if (PunishmentManager.shouldBlockDemorganBlockInteract(sp, state, held)) {
+                    sp.inventoryMenu.sendAllDataToRemote();
+                    return EventResult.interruptFalse();
+                }
+                if (PunishmentManager.shouldBlockPacifistRangedUse(sp, held)) {
+                    sp.inventoryMenu.sendAllDataToRemote();
+                    return EventResult.interruptFalse();
+                }
 
                 if (PunishmentManager.isPacifist(sp)) {
                     if ((PunishmentManager.isHazardousPacifistItem(held) || PunishmentManager.isHazardousPacifistBlock(state))
@@ -230,7 +256,7 @@ public final class StaffEventHooks {
             return EventResult.pass();
         });
 
-        InteractionEvent.LEFT_CLICK_BLOCK.register((player, hand, pos, face) -> {
+        StaffCompat.registerLeftClickBlock((player, hand, pos, face) -> {
             if (player instanceof ServerPlayer sp && PinGateManager.isAnyFreezeActive(sp)) {
                 PinGateManager.remindFrozen(sp);
                 return EventResult.interruptFalse();
@@ -242,6 +268,10 @@ public final class StaffEventHooks {
             if (player instanceof ServerPlayer sp) {
                 if (PinGateManager.isAnyFreezeActive(sp)) {
                     PinGateManager.remindFrozen(sp);
+                    return EventResult.interruptFalse();
+                }
+                if (PunishmentManager.shouldBlockDemorganItem(sp, sp.getItemInHand(hand))) {
+                    sp.inventoryMenu.sendAllDataToRemote();
                     return EventResult.interruptFalse();
                 }
                 // Admin ON_DUTY anti-cheat: block placing items into Item Frames, Armor Stands, or handing to players
@@ -286,7 +316,8 @@ public final class StaffEventHooks {
                     PinGateManager.remindFrozen(sp);
                     return EventResult.interruptFalse();
                 }
-                if (PunishmentManager.isInDemorganSentence(sp.getUUID())) {
+                if (PunishmentManager.isInDemorganSentence(sp.getUUID())
+                        || PunishmentManager.shouldBlockDemorganBlockPlace(sp, state)) {
                     return EventResult.interruptFalse();
                 }
                 if (PunishmentManager.isPacifist(sp)

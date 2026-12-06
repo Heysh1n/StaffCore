@@ -20,6 +20,10 @@ public final class StaffCoreConfig {
 
     public boolean requirePinForAdmin = true;
     public boolean maskAdminNameOutsideDuty = true;
+    public boolean useLuckPermsPrefixes = true;
+    public boolean syncLuckPermsNodes = true;
+    public boolean respectExternalTab = false;
+    public boolean respectExternalChat = false;
 
     public String pacifistSymbol = "\u262E";
     public String pacifistColor = "#80CBC4";
@@ -30,6 +34,7 @@ public final class StaffCoreConfig {
 
     public int onboardingCooldownMinutes = 60;
     public int maxPinAttempts = 3;
+    public int pinTimeoutSeconds = 60;
     public int auditBufferSizePerStaff = 200;
     public double disguiseTagViewDistance = 32.0;
     public double seniorTagViewDistance = 48.0;
@@ -178,6 +183,9 @@ public final class StaffCoreConfig {
         if (maxPinAttempts < 1) {
             maxPinAttempts = 3;
         }
+        if (pinTimeoutSeconds < 10) {
+            pinTimeoutSeconds = 60;
+        }
         if (auditBufferSizePerStaff < 10) {
             auditBufferSizePerStaff = 200;
         }
@@ -197,6 +205,7 @@ public final class StaffCoreConfig {
 
     private static Map<String, RoleConfig> defaultRoles() {
         Map<String, RoleConfig> map = new LinkedHashMap<>();
+        map.put(StaffGroup.MEDIA.name(), new RoleConfig("[MEDIA]", ColorTheme.DARK_RED.mediaHex, "MEDIA", false));
         map.put(StaffGroup.MODER.name(), new RoleConfig("[MODER]", ColorTheme.DARK_RED.moderHex, "MODER", true));
         map.put(StaffGroup.ADMIN.name(), new RoleConfig("[ADMIN]", ColorTheme.DARK_RED.adminHex, "ADMIN", true));
         map.put(StaffGroup.OWNER.name(), new RoleConfig("[OWNER]", ColorTheme.DARK_RED.ownerHex, "OWNER", false));

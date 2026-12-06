@@ -9,6 +9,9 @@ import com.hs1n.staffcore.config.StaffStyle;
 import com.hs1n.staffcore.duty.DutyManager;
 import com.hs1n.staffcore.gui.StaffGuiMenu;
 import com.hs1n.staffcore.punish.PunishmentManager;
+import net.minecraft.network.chat.LastSeenMessages;
+import net.minecraft.network.chat.PlayerChatMessage;
+import net.minecraft.network.protocol.game.ServerboundChatCommandSignedPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerButtonClickPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
@@ -18,6 +21,7 @@ import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.network.protocol.game.ServerboundSetCreativeModeSlotPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.server.level.ServerPlayer;
@@ -63,7 +67,7 @@ public abstract class ServerGamePacketListenerImplMixin {
             double nextX = packet.getX(this.player.getX());
             double nextY = packet.getY(this.player.getY());
             double nextZ = packet.getZ(this.player.getZ());
-            if (Math.abs(nextX) > limit || Math.abs(nextZ) > limit || nextY < 1.0) {
+            if (Math.abs(nextX) > limit || Math.abs(nextZ) > limit || nextY < PunishmentManager.DEMORGAN_VOID_RESCUE_Y) {
                 PunishmentManager.enforceDemorganBounds(this.player);
                 ci.cancel();
             }
@@ -74,7 +78,7 @@ public abstract class ServerGamePacketListenerImplMixin {
     private void staffcore$handlePlayerInput(ServerboundPlayerInputPacket packet, CallbackInfo ci) {
         if (PinGateManager.isAnyFreezeActive(this.player)) {
             if (ManualFreezeManager.isFrozen(this.player)) {
-                ManualFreezeManager.enforceAnchor(this.player, false);
+                ManualFreezeManager.handlePlayerInput(this.player, StaffCompat.isDismountInput(packet));
             }
             ci.cancel();
         }
@@ -170,12 +174,23 @@ public abstract class ServerGamePacketListenerImplMixin {
             return;
         }
         // Admin ON_DUTY anti-cheat: block Q drop / Ctrl+Q drop stack
+        ServerboundPlayerActionPacket.Action action = packet.getAction();
         if (DutyManager.isAdminAntiCheatRestricted(this.player)) {
-            ServerboundPlayerActionPacket.Action action = packet.getAction();
             if (action == ServerboundPlayerActionPacket.Action.DROP_ITEM
                     || action == ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS) {
                 this.player.inventoryMenu.sendAllDataToRemote();
                 this.player.sendSystemMessage(StaffStyle.errorKey(this.player, "staffcore.duty.anticheat_blocked"), true);
+                ci.cancel();
+                return;
+            }
+        }
+        // Block releasing bow / trident while restricted in Demorgan or under Pacifist targeting players
+        if (action == ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM) {
+            ItemStack useItem = this.player.getUseItem();
+            if (PunishmentManager.shouldBlockDemorganItem(this.player, useItem)
+                    || PunishmentManager.shouldBlockPacifistRangedUse(this.player, useItem)) {
+                this.player.stopUsingItem();
+                this.player.inventoryMenu.sendAllDataToRemote();
                 ci.cancel();
             }
         }
@@ -185,6 +200,19 @@ public abstract class ServerGamePacketListenerImplMixin {
     private void staffcore$handleUseItemOn(ServerboundUseItemOnPacket packet, CallbackInfo ci) {
         if (PinGateManager.isAnyFreezeActive(this.player)) {
             PinGateManager.remindFrozen(this.player);
+            ci.cancel();
+            return;
+        }
+        ItemStack handItem = this.player.getItemInHand(packet.getHand());
+        var targetPos = packet.getHitResult() != null ? packet.getHitResult().getBlockPos() : null;
+        var targetState = targetPos != null ? StaffCompat.getServerLevel(this.player).getBlockState(targetPos) : null;
+        if (PunishmentManager.shouldBlockDemorganBlockInteract(this.player, targetState, handItem)) {
+            this.player.inventoryMenu.sendAllDataToRemote();
+            ci.cancel();
+            return;
+        }
+        if (PunishmentManager.shouldBlockPacifistRangedUse(this.player, handItem)) {
+            this.player.inventoryMenu.sendAllDataToRemote();
             ci.cancel();
             return;
         }
@@ -206,6 +234,17 @@ public abstract class ServerGamePacketListenerImplMixin {
             ci.cancel();
             return;
         }
+        ItemStack handItem = this.player.getItemInHand(packet.getHand());
+        if (PunishmentManager.shouldBlockDemorganItem(this.player, handItem)) {
+            this.player.inventoryMenu.sendAllDataToRemote();
+            ci.cancel();
+            return;
+        }
+        if (PunishmentManager.shouldBlockPacifistRangedUse(this.player, handItem)) {
+            this.player.inventoryMenu.sendAllDataToRemote();
+            ci.cancel();
+            return;
+        }
         if (PunishmentManager.isPacifist(this.player)) {
             ItemStack main = this.player.getItemInHand(InteractionHand.MAIN_HAND);
             ItemStack off = this.player.getItemInHand(InteractionHand.OFF_HAND);
@@ -223,5 +262,62 @@ public abstract class ServerGamePacketListenerImplMixin {
             PinGateManager.remindFrozen(this.player);
             ci.cancel();
         }
+    }
+
+    @Inject(method = "handleSetCreativeModeSlot", at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER), cancellable = true)
+    private void staffcore$handleSetCreativeModeSlot(ServerboundSetCreativeModeSlotPacket packet, CallbackInfo ci) {
+        if (PinGateManager.isAnyFreezeActive(this.player)) {
+            this.player.inventoryMenu.sendAllDataToRemote();
+            PinGateManager.remindFrozen(this.player);
+            ci.cancel();
+            return;
+        }
+        if (DutyManager.isAdminAntiCheatRestricted(this.player) && packet.slotNum() < 0) {
+            this.player.inventoryMenu.sendAllDataToRemote();
+            this.player.sendSystemMessage(StaffStyle.errorKey(this.player, "staffcore.duty.anticheat_blocked"), true);
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "broadcastChatMessage", at = @At("HEAD"), cancellable = true)
+    private void staffcore$blockFrozenChat(PlayerChatMessage message, CallbackInfo ci) {
+        if (PinGateManager.isFrozen(this.player)) {
+            PinGateManager.remindFrozen(this.player);
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "performUnsignedChatCommand", at = @At("HEAD"), cancellable = true)
+    private void staffcore$guardUnsignedCommand(String command, CallbackInfo ci) {
+        if (staffcore$shouldBlockCommandPacket(command)) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "performSignedChatCommand", at = @At("HEAD"), cancellable = true)
+    private void staffcore$guardSignedCommand(ServerboundChatCommandSignedPacket packet, LastSeenMessages lastSeen, CallbackInfo ci) {
+        if (packet != null && staffcore$shouldBlockCommandPacket(packet.command())) {
+            ci.cancel();
+        }
+    }
+
+    @Unique
+    private boolean staffcore$shouldBlockCommandPacket(String rawCommand) {
+        if (this.player == null) {
+            return false;
+        }
+        String root = StaffAuditManager.extractRootCommand(rawCommand);
+        if (PinGateManager.isFrozen(this.player)) {
+            if ("pin".equals(root)) {
+                return false;
+            }
+            PinGateManager.remindFrozen(this.player);
+            return true;
+        }
+        if (PunishmentManager.shouldBlockDemorganCommand(this.player, rawCommand)) {
+            this.player.sendSystemMessage(StaffStyle.errorKey(this.player, "staffcore.demorgan.command_blocked"));
+            return true;
+        }
+        return false;
     }
 }

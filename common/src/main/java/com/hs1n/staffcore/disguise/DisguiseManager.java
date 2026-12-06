@@ -1,5 +1,6 @@
 package com.hs1n.staffcore.disguise;
 
+import com.hs1n.heynightlib.util.SkinResolver;
 import com.hs1n.staffcore.auth.PinGateManager;
 import com.hs1n.staffcore.compat.StaffCompat;
 import com.hs1n.staffcore.config.StaffCoreConfig;
@@ -14,6 +15,8 @@ import com.hs1n.staffcore.staff.StaffChatManager;
 import com.hs1n.staffcore.staff.StaffPermissions;
 import com.hs1n.staffcore.staff.StaffProfile;
 import com.hs1n.staffcore.staff.StaffProfileManager;
+import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
 import com.mojang.datafixers.util.Pair;
 import dev.architectury.event.EventResult;
 import net.minecraft.core.BlockPos;
@@ -21,11 +24,20 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
+import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerInfoRemovePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket;
+import net.minecraft.network.protocol.game.ClientboundRotateHeadPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
+import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -47,13 +59,18 @@ import net.minecraft.world.scores.Team;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 public final class DisguiseManager {
+    public static final Pattern FAKE_NICK_PATTERN = Pattern.compile("^[a-zA-Z0-9_]{3,16}$");
     private static final String HIDE_TEAM_NAME = "sc_hidetag";
     private static final double STAFF_TAG_Y_OFFSET = 0.35;
     private static final double PACIFIST_TAG_Y_OFFSET = 0.65;
@@ -71,14 +88,34 @@ public final class DisguiseManager {
 
     private static final AtomicInteger VIRTUAL_ENTITY_IDS = new AtomicInteger(1_900_000_000);
 
-    // Random fake usernames for ADMIN outside duty (NO_ADMIN) when maskAdminNameOutsideDuty = true
+    // Random or custom fake usernames for ADMIN outside duty (NO_ADMIN)
     private static final Map<UUID, String> OUTSIDE_DUTY_ALIASES = new ConcurrentHashMap<>();
+    // Custom fake usernames set via /fakechange while ON_DUTY in active disguise mode
+    private static final Map<UUID, String> ON_DUTY_CUSTOM_DISGUISES = new ConcurrentHashMap<>();
+    // Custom skin texture properties applied ONLY when /fc <customNick> [skinSource] is used
+    private static final Map<UUID, Property> FAKE_SKIN_PROPERTIES = new ConcurrentHashMap<>();
     // viewerUuid -> (targetUuid -> TrackedTag) for staff disguise / admin alias tags
     private static final Map<UUID, Map<UUID, TrackedTag>> STAFF_TAGS = new ConcurrentHashMap<>();
     // viewerUuid -> (targetUuid -> TrackedTag) for Pacifist overhead symbol (strictly overhead only)
     private static final Map<UUID, Map<UUID, TrackedTag>> PACIFIST_TAGS = new ConcurrentHashMap<>();
     // playerUuid -> previous scoreboard team name
     private static final Map<UUID, String> PREVIOUS_TEAMS = new ConcurrentHashMap<>();
+
+    public enum FakeChangeStatus {
+        SUCCESS,
+        NOT_DISGUISED,
+        INVALID_NICK,
+        CONFLICT,
+        INVALID_SKIN_SOURCE
+    }
+
+    public record FakeChangeResult(
+            FakeChangeStatus status,
+            String previousNick,
+            String newNick,
+            boolean skinLookupStarted
+    ) {
+    }
 
     private static final class TrackedTag {
         final int entityId;
@@ -119,10 +156,226 @@ public final class DisguiseManager {
         return uuid == null ? null : OUTSIDE_DUTY_ALIASES.get(uuid);
     }
 
+    public static String getOnDutyCustomDisguise(UUID uuid) {
+        return uuid == null ? null : ON_DUTY_CUSTOM_DISGUISES.get(uuid);
+    }
+
+    public static String getActiveFakeNick(UUID uuid) {
+        if (uuid == null) {
+            return null;
+        }
+        String customDuty = ON_DUTY_CUSTOM_DISGUISES.get(uuid);
+        if (customDuty != null) {
+            return customDuty;
+        }
+        return OUTSIDE_DUTY_ALIASES.get(uuid);
+    }
+
+    public static boolean isValidFakeNick(String nick) {
+        return nick != null && FAKE_NICK_PATTERN.matcher(nick).matches();
+    }
+
+    public static boolean isFakeNickConflict(MinecraftServer server, UUID selfUuid, String candidate) {
+        if (candidate == null || candidate.isBlank()) {
+            return true;
+        }
+        String lower = candidate.toLowerCase(Locale.ROOT);
+        if (server != null) {
+            for (ServerPlayer online : server.getPlayerList().getPlayers()) {
+                if (StaffCompat.getPlayerName(online).equalsIgnoreCase(candidate)) {
+                    return true;
+                }
+            }
+        }
+        for (Map.Entry<UUID, String> entry : OUTSIDE_DUTY_ALIASES.entrySet()) {
+            if (!entry.getKey().equals(selfUuid) && entry.getValue() != null
+                    && entry.getValue().toLowerCase(Locale.ROOT).equals(lower)) {
+                return true;
+            }
+        }
+        for (Map.Entry<UUID, String> entry : ON_DUTY_CUSTOM_DISGUISES.entrySet()) {
+            if (!entry.getKey().equals(selfUuid) && entry.getValue() != null
+                    && entry.getValue().toLowerCase(Locale.ROOT).equals(lower)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean canUseFakeChange(ServerPlayer player) {
+        if (player == null || PinGateManager.isFrozen(player)) {
+            return false;
+        }
+        UUID uuid = player.getUUID();
+        StaffProfile profile = StaffProfileManager.getActive(uuid);
+        if (profile == null || !profile.isReady()) {
+            return false;
+        }
+        if (isAdminMaskedOutsideDuty(profile, uuid) || DutyManager.isInNoAdminMode(uuid)) {
+            return true;
+        }
+        return DutyManager.isOnDuty(uuid) && shouldDisguiseOnDuty(profile);
+    }
+
+    public static Property getFakeSkinProperty(UUID uuid) {
+        return uuid == null ? null : FAKE_SKIN_PROPERTIES.get(uuid);
+    }
+
+    public static FakeChangeResult changeFakeNick(ServerPlayer player, String requestedNick) {
+        return changeFakeNick(player, requestedNick, null);
+    }
+
+    /**
+     * Changes the disguised staff member's fake nickname:
+     * <ul>
+     *     <li>When {@code requestedNick} is null/blank (random nick from {@code /fc}): updates ONLY
+     *         nick and TAB; does NOT modify the player's skin.</li>
+     *     <li>When {@code requestedNick} is specified ({@code /fc <customNick> [skinSource]}): checks
+     *         {@link SkinResolver} (with SSRF-guard &amp; domain whitelist) for a matching skin (or explicit
+     *         {@code skinSource} from trusted whitelist URL / cache / username) and applies it asynchronously.</li>
+     * </ul>
+     */
+    public static FakeChangeResult changeFakeNick(ServerPlayer player, String requestedNick, String skinSource) {
+        if (player == null) {
+            return new FakeChangeResult(FakeChangeStatus.NOT_DISGUISED, null, null, false);
+        }
+        UUID uuid = player.getUUID();
+        StaffProfile profile = StaffProfileManager.getActive(uuid);
+        if (profile == null || !profile.isReady() || !profile.group().isModerationRole() || PinGateManager.isFrozen(player)) {
+            return new FakeChangeResult(FakeChangeStatus.NOT_DISGUISED, null, null, false);
+        }
+
+        boolean inNoAdmin = !DutyManager.isOnDuty(uuid)
+                && (isAdminMaskedOutsideDuty(profile, uuid) || DutyManager.isInNoAdminMode(uuid));
+        boolean inDutyDisguise = DutyManager.isOnDuty(uuid) && shouldDisguiseOnDuty(profile);
+        if (!inNoAdmin && !inDutyDisguise) {
+            return new FakeChangeResult(FakeChangeStatus.NOT_DISGUISED, null, null, false);
+        }
+
+        MinecraftServer server = StaffCompat.getServer(player);
+        String previousNick = inNoAdmin
+                ? OUTSIDE_DUTY_ALIASES.get(uuid)
+                : ON_DUTY_CUSTOM_DISGUISES.getOrDefault(uuid, StaffStyle.roleDisguiseText(profile.group()));
+
+        boolean isRandomNick = requestedNick == null || requestedNick.isBlank();
+        String trimmedSkinSource = (skinSource == null || skinSource.isBlank()) ? null : skinSource.trim();
+        if (!isRandomNick && trimmedSkinSource != null && !SkinResolver.isValidCustomSkinSource(trimmedSkinSource)) {
+            return new FakeChangeResult(FakeChangeStatus.INVALID_SKIN_SOURCE, previousNick, trimmedSkinSource, false);
+        }
+
+        String nextNick;
+        if (isRandomNick) {
+            Set<String> exclusions = new HashSet<>();
+            exclusions.addAll(OUTSIDE_DUTY_ALIASES.values());
+            exclusions.addAll(ON_DUTY_CUSTOM_DISGUISES.values());
+            if (previousNick != null && !previousNick.isBlank()) {
+                exclusions.add(previousNick);
+            }
+            nextNick = RandomNameGenerator.generateUnique(server, exclusions);
+        } else {
+            String trimmed = requestedNick.trim();
+            if (!isValidFakeNick(trimmed)) {
+                return new FakeChangeResult(FakeChangeStatus.INVALID_NICK, previousNick, trimmed, false);
+            }
+            if (isFakeNickConflict(server, uuid, trimmed)) {
+                return new FakeChangeResult(FakeChangeStatus.CONFLICT, previousNick, trimmed, false);
+            }
+            nextNick = trimmed;
+        }
+
+        if (inNoAdmin) {
+            OUTSIDE_DUTY_ALIASES.put(uuid, nextNick);
+            addToHiddenTeam(server, player);
+        } else {
+            ON_DUTY_CUSTOM_DISGUISES.put(uuid, nextNick);
+            addToHiddenTeam(server, player);
+        }
+
+        // Immediately update TAB and overhead tags for all viewers
+        refreshTabForAll(server, player);
+        tickServer(server);
+
+        if (isRandomNick) {
+            // /fc with no arguments (random nick): strictly nick & TAB only; do NOT change skin.
+            return new FakeChangeResult(FakeChangeStatus.SUCCESS, previousNick, nextNick, false);
+        }
+
+        // Custom nick specified: resolve skin via SkinResolver (SSRF-guarded + domain-whitelisted).
+        var future = trimmedSkinSource != null
+                ? SkinResolver.resolveFromCustomSourceAsync(server, trimmedSkinSource, null)
+                : SkinResolver.resolveAsync(server, nextNick, null);
+
+        future.whenComplete((result, err) -> {
+            if (server == null || server.isStopped()) {
+                return;
+            }
+            server.execute(() -> {
+                ServerPlayer online = server.getPlayerList().getPlayer(uuid);
+                if (online == null) {
+                    return;
+                }
+                String activeNow = getActiveFakeNick(uuid);
+                if (!nextNick.equals(activeNow)) {
+                    return;
+                }
+                if (err == null && result != null && result.isPresent()) {
+                    SkinResolver.ResolvedSkin resolved = result.get();
+                    FAKE_SKIN_PROPERTIES.put(uuid, resolved.toProperty());
+                    refreshSkinForViewers(server, online);
+                    online.sendSystemMessage(StaffStyle.successKey(
+                            online,
+                            "staffcore.fakechange.skin_applied",
+                            nextNick,
+                            resolved.source()
+                    ));
+                } else {
+                    online.sendSystemMessage(StaffStyle.infoKey(
+                            online,
+                            "staffcore.fakechange.skin_not_found",
+                            trimmedSkinSource != null ? trimmedSkinSource : nextNick
+                    ));
+                }
+            });
+        });
+        return new FakeChangeResult(FakeChangeStatus.SUCCESS, previousNick, nextNick, true);
+    }
+
+    /**
+     * Pushes updated TAB profile textures and entity respawn to other viewers so custom /fc skins
+     * (and resets) become visible immediately.
+     */
+    public static void refreshSkinForViewers(MinecraftServer server, ServerPlayer target) {
+        if (server == null || target == null) {
+            return;
+        }
+        UUID targetId = target.getUUID();
+        ClientboundPlayerInfoRemovePacket removeTab = new ClientboundPlayerInfoRemovePacket(List.of(targetId));
+        ClientboundPlayerInfoUpdatePacket initTab =
+                ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(List.of(target));
+        for (ServerPlayer viewer : server.getPlayerList().getPlayers()) {
+            if (viewer == target || viewer.connection == null) {
+                continue;
+            }
+            if (PunishmentManager.shouldHideFromTabForViewer(viewer, targetId)
+                    || shouldHideVanishedFrom(viewer, target)) {
+                continue;
+            }
+            viewer.connection.send(removeTab);
+            viewer.connection.send(initTab);
+        }
+        if (!MobDisguiseManager.isDisguised(targetId)) {
+            MobDisguiseManager.refreshDisguiseAppearanceForViewers(server, target);
+        }
+    }
+
     public static String ensureOutsideDutyAlias(MinecraftServer server, UUID uuid) {
         return OUTSIDE_DUTY_ALIASES.computeIfAbsent(
                 uuid,
-                id -> RandomNameGenerator.generateUnique(server, OUTSIDE_DUTY_ALIASES.values())
+                id -> {
+                    Set<String> active = new HashSet<>(OUTSIDE_DUTY_ALIASES.values());
+                    active.addAll(ON_DUTY_CUSTOM_DISGUISES.values());
+                    return RandomNameGenerator.generateUnique(server, active);
+                }
         );
     }
 
@@ -130,13 +383,41 @@ public final class DisguiseManager {
         if (profile == null || profile.group() != StaffGroup.ADMIN) {
             return false;
         }
-        if (!StaffCoreConfig.get().maskAdminNameOutsideDuty) {
-            return false;
-        }
         if (DutyManager.isOnDuty(uuid) || PinGateManager.isFrozen(uuid)) {
             return false;
         }
-        return DutyManager.isInNoAdminMode(uuid) || OUTSIDE_DUTY_ALIASES.containsKey(uuid);
+        if (OUTSIDE_DUTY_ALIASES.containsKey(uuid)) {
+            return true;
+        }
+        return StaffCoreConfig.get().maskAdminNameOutsideDuty && DutyManager.isInNoAdminMode(uuid);
+    }
+
+    public static boolean isVanishedOrPinFrozen(ServerPlayer player) {
+        if (player == null) {
+            return false;
+        }
+        UUID uuid = player.getUUID();
+        return DutyManager.isVanished(uuid) || PinGateManager.isFrozen(uuid);
+    }
+
+    public static boolean shouldHideVanishedFrom(ServerPlayer viewer, ServerPlayer target) {
+        if (viewer == null || target == null) {
+            return false;
+        }
+        return shouldHideVanishedFrom(viewer, target.getUUID());
+    }
+
+    public static boolean shouldHideVanishedFrom(ServerPlayer viewer, UUID targetUuid) {
+        if (viewer == null || targetUuid == null) {
+            return false;
+        }
+        if (viewer.getUUID().equals(targetUuid)) {
+            return false;
+        }
+        if (!DutyManager.isVanished(targetUuid) && !PinGateManager.isFrozen(targetUuid)) {
+            return false;
+        }
+        return !StaffPermissions.canSeeVanished(viewer, targetUuid);
     }
 
     public static void addToHiddenTeam(MinecraftServer server, ServerPlayer player) {
@@ -187,7 +468,7 @@ public final class DisguiseManager {
 
     public static void onEnterNoAdminMode(ServerPlayer player) {
         MinecraftServer server = StaffCompat.getServer(player);
-        StaffProfile profile = StaffProfileManager.get(player);
+        StaffProfile profile = StaffProfileManager.getActive(player);
         if (profile != null && profile.group() == StaffGroup.ADMIN && StaffCoreConfig.get().maskAdminNameOutsideDuty) {
             ensureOutsideDutyAlias(server, player.getUUID());
             addToHiddenTeam(server, player);
@@ -200,35 +481,52 @@ public final class DisguiseManager {
 
     public static void onEnterDuty(ServerPlayer player) {
         MinecraftServer server = StaffCompat.getServer(player);
-        StaffProfile profile = StaffProfileManager.get(player);
+        StaffProfile profile = StaffProfileManager.getActive(player);
         OUTSIDE_DUTY_ALIASES.remove(player.getUUID());
-        if (shouldDisguiseOnDuty(profile)) {
+        ON_DUTY_CUSTOM_DISGUISES.remove(player.getUUID());
+        boolean hadFakeSkin = FAKE_SKIN_PROPERTIES.remove(player.getUUID()) != null;
+        if (shouldDisguiseOnDuty(profile) || (profile != null && profile.group().isModerationRole() && !StaffCoreConfig.get().respectExternalTab)) {
             addToHiddenTeam(server, player);
         } else {
             removeFromHiddenTeam(server, player);
         }
         despawnStaffTagsForTarget(server, player.getUUID());
         refreshTabForAll(server, player);
+        if (hadFakeSkin) {
+            refreshSkinForViewers(server, player);
+        }
     }
 
     public static void onExitDutyToNoAdmin(ServerPlayer player) {
         MinecraftServer server = StaffCompat.getServer(player);
+        ON_DUTY_CUSTOM_DISGUISES.remove(player.getUUID());
+        boolean hadFakeSkin = FAKE_SKIN_PROPERTIES.remove(player.getUUID()) != null;
         despawnStaffTagsForTarget(server, player.getUUID());
         onEnterNoAdminMode(player);
+        if (hadFakeSkin) {
+            refreshSkinForViewers(server, player);
+        }
     }
 
     public static void onExitDutyComplete(ServerPlayer player) {
         MinecraftServer server = StaffCompat.getServer(player);
         OUTSIDE_DUTY_ALIASES.remove(player.getUUID());
+        ON_DUTY_CUSTOM_DISGUISES.remove(player.getUUID());
+        boolean hadFakeSkin = FAKE_SKIN_PROPERTIES.remove(player.getUUID()) != null;
         removeFromHiddenTeam(server, player);
         despawnStaffTagsForTarget(server, player.getUUID());
         refreshTabForAll(server, player);
+        if (hadFakeSkin) {
+            refreshSkinForViewers(server, player);
+        }
     }
 
     public static void onPlayerQuit(ServerPlayer player) {
         MinecraftServer server = StaffCompat.getServer(player);
         UUID uuid = player.getUUID();
         OUTSIDE_DUTY_ALIASES.remove(uuid);
+        ON_DUTY_CUSTOM_DISGUISES.remove(uuid);
+        FAKE_SKIN_PROPERTIES.remove(uuid);
         removeFromHiddenTeam(server, player);
         STAFF_TAGS.remove(uuid);
         PACIFIST_TAGS.remove(uuid);
@@ -248,9 +546,96 @@ public final class DisguiseManager {
             }
         }
         OUTSIDE_DUTY_ALIASES.clear();
+        ON_DUTY_CUSTOM_DISGUISES.clear();
+        FAKE_SKIN_PROPERTIES.clear();
         STAFF_TAGS.clear();
         PACIFIST_TAGS.clear();
         PREVIOUS_TEAMS.clear();
+    }
+
+    public static boolean shouldDropOutgoingPacket(ServerPlayer viewer, Packet<?> packet) {
+        if (viewer == null || packet == null) {
+            return false;
+        }
+        if (packet instanceof ClientboundPlayerInfoUpdatePacket infoPacket) {
+            List<ClientboundPlayerInfoUpdatePacket.Entry> entries = infoPacket.entries();
+            if (entries == null || entries.isEmpty()) {
+                return true;
+            }
+            for (ClientboundPlayerInfoUpdatePacket.Entry entry : entries) {
+                if (!PunishmentManager.shouldHideFromTabForViewer(viewer, entry.profileId())
+                        && !shouldHideVanishedFrom(viewer, entry.profileId())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (packet instanceof ClientboundBundlePacket bundlePacket) {
+            for (Packet<? super ClientGamePacketListener> sub : bundlePacket.subPackets()) {
+                if (!shouldDropOutgoingPacket(viewer, sub)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (MobDisguiseManager.shouldDropOutgoingPacket(viewer, packet)) {
+            return true;
+        }
+        if (!DutyManager.hasAnyVanished() && !PinGateManager.hasAnyFrozen()) {
+            return false;
+        }
+        return isVanishBlockedEntityPacket(viewer, packet);
+    }
+
+    private static boolean isVanishBlockedEntityPacket(ServerPlayer viewer, Packet<?> packet) {
+        if (packet instanceof ClientboundAddEntityPacket addPacket) {
+            if (shouldHideVanishedFrom(viewer, addPacket.getUUID())) {
+                return true;
+            }
+            ServerPlayer target = findPlayerByEntityId(viewer, addPacket.getId());
+            return target != null && shouldHideVanishedFrom(viewer, target);
+        }
+        if (packet instanceof ClientboundSetEntityDataPacket dataPacket) {
+            ServerPlayer target = findPlayerByEntityId(viewer, dataPacket.id());
+            return target != null && shouldHideVanishedFrom(viewer, target);
+        }
+        if (packet instanceof ClientboundSetEquipmentPacket equipPacket) {
+            ServerPlayer target = findPlayerByEntityId(viewer, equipPacket.getEntity());
+            return target != null && shouldHideVanishedFrom(viewer, target);
+        }
+        if (packet instanceof ClientboundTeleportEntityPacket tpPacket) {
+            ServerPlayer target = findPlayerByEntityId(viewer, StaffCompat.getTeleportEntityId(tpPacket));
+            return target != null && shouldHideVanishedFrom(viewer, target);
+        }
+        if (packet instanceof ClientboundSetEntityMotionPacket motionPacket) {
+            ServerPlayer target = findPlayerByEntityId(viewer, StaffCompat.getMotionEntityId(motionPacket));
+            return target != null && shouldHideVanishedFrom(viewer, target);
+        }
+        if (packet instanceof ClientboundAnimatePacket animatePacket) {
+            ServerPlayer target = findPlayerByEntityId(viewer, animatePacket.getId());
+            return target != null && shouldHideVanishedFrom(viewer, target);
+        }
+        if (packet instanceof ClientboundUpdateMobEffectPacket effectPacket) {
+            ServerPlayer target = findPlayerByEntityId(viewer, effectPacket.getEntityId());
+            return target != null && shouldHideVanishedFrom(viewer, target);
+        }
+        if (packet instanceof ClientboundRemoveMobEffectPacket removeEffectPacket) {
+            ServerPlayer target = findPlayerByEntityId(viewer, removeEffectPacket.entityId());
+            return target != null && shouldHideVanishedFrom(viewer, target);
+        }
+        if (packet instanceof ClientboundSoundEntityPacket soundPacket) {
+            ServerPlayer target = findPlayerByEntityId(viewer, soundPacket.getId());
+            return target != null && shouldHideVanishedFrom(viewer, target);
+        }
+        if (packet instanceof ClientboundMoveEntityPacket movePacket) {
+            Entity e = movePacket.getEntity(StaffCompat.getServerLevel(viewer));
+            return e instanceof ServerPlayer sp && shouldHideVanishedFrom(viewer, sp);
+        }
+        if (packet instanceof ClientboundRotateHeadPacket rotPacket) {
+            Entity e = rotPacket.getEntity(StaffCompat.getServerLevel(viewer));
+            return e instanceof ServerPlayer sp && shouldHideVanishedFrom(viewer, sp);
+        }
+        return false;
     }
 
     public static ClientboundPlayerInfoUpdatePacket rewritePlayerInfoPacket(
@@ -260,32 +645,44 @@ public final class DisguiseManager {
         if (viewer == null || original == null) {
             return original;
         }
-        EnumSet<ClientboundPlayerInfoUpdatePacket.Action> actions = original.actions();
-        if (!actions.contains(ClientboundPlayerInfoUpdatePacket.Action.ADD_PLAYER)
-                && !actions.contains(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_DISPLAY_NAME)) {
-            return original;
-        }
-
         List<ClientboundPlayerInfoUpdatePacket.Entry> entries = original.entries();
         if (entries == null || entries.isEmpty()) {
             return original;
         }
+        EnumSet<ClientboundPlayerInfoUpdatePacket.Action> actions = original.actions();
+        boolean isAddPlayer = actions.contains(ClientboundPlayerInfoUpdatePacket.Action.ADD_PLAYER);
+        boolean rewritesDisplay = isAddPlayer
+                || actions.contains(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_DISPLAY_NAME);
 
         boolean changed = false;
         List<ClientboundPlayerInfoUpdatePacket.Entry> rewrittenEntries = new ArrayList<>(entries.size());
 
         for (ClientboundPlayerInfoUpdatePacket.Entry entry : entries) {
-            if (PunishmentManager.shouldHideFromTabForViewer(viewer, entry.profileId())) {
+            if (PunishmentManager.shouldHideFromTabForViewer(viewer, entry.profileId())
+                    || shouldHideVanishedFrom(viewer, entry.profileId())) {
                 changed = true;
                 continue;
             }
-            Component custom = computeTabDisplayName(viewer, entry.profileId());
-            if (custom != null) {
-                rewrittenEntries.add(StaffCompat.copyEntryWithDisplayName(entry, custom));
-                changed = true;
-            } else {
-                rewrittenEntries.add(entry);
+            GameProfile patchedProfile = entry.profile();
+            boolean profileChanged = false;
+            if (isAddPlayer && patchedProfile != null && !viewer.getUUID().equals(entry.profileId())) {
+                Property fakeSkin = FAKE_SKIN_PROPERTIES.get(entry.profileId());
+                if (fakeSkin != null) {
+                    patchedProfile = StaffCompat.withTextureProperty(patchedProfile, fakeSkin);
+                    profileChanged = true;
+                }
             }
+            Component custom = rewritesDisplay ? computeTabDisplayName(viewer, entry.profileId()) : null;
+            if (profileChanged || custom != null) {
+                rewrittenEntries.add(StaffCompat.copyEntryWithProfileAndDisplayName(
+                        entry,
+                        patchedProfile,
+                        custom != null ? custom : entry.displayName()
+                ));
+                changed = true;
+                continue;
+            }
+            rewrittenEntries.add(entry);
         }
 
         if (!changed) {
@@ -293,7 +690,7 @@ public final class DisguiseManager {
         }
 
         EnumSet<ClientboundPlayerInfoUpdatePacket.Action> newActions = EnumSet.copyOf(actions);
-        if (!rewrittenEntries.isEmpty()) {
+        if (rewritesDisplay && !rewrittenEntries.isEmpty()) {
             newActions.add(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_DISPLAY_NAME);
         }
         ClientboundPlayerInfoUpdatePacket replacement = new ClientboundPlayerInfoUpdatePacket(newActions, List.of());
@@ -302,20 +699,7 @@ public final class DisguiseManager {
     }
 
     public static boolean shouldHideEquipmentFrom(ServerPlayer viewer, ServerPlayer target) {
-        if (viewer == null || target == null) {
-            return false;
-        }
-        if (viewer.getUUID().equals(target.getUUID())) {
-            return false;
-        }
-        UUID targetId = target.getUUID();
-        if (!DutyManager.isVanished(targetId) && !PinGateManager.isFrozen(targetId)) {
-            return false;
-        }
-        if (StaffPermissions.isOwnerOrOp(viewer)) {
-            return false;
-        }
-        return !StaffPermissions.canSeeRealIdentity(viewer, target);
+        return shouldHideVanishedFrom(viewer, target);
     }
 
     public static ClientboundSetEquipmentPacket rewriteEquipmentPacket(
@@ -342,23 +726,108 @@ public final class DisguiseManager {
         if (viewer == null || original == null) {
             return original;
         }
-        if (!DutyManager.hasAnyVanished() && !PinGateManager.hasAnyFrozen()) {
+        if (!DutyManager.hasAnyVanished() && !PinGateManager.hasAnyFrozen() && !MobDisguiseManager.hasAnyDisguise()) {
             return original;
         }
         boolean changed = false;
         List<Packet<? super ClientGamePacketListener>> rewritten = new ArrayList<>();
         for (Packet<? super ClientGamePacketListener> sub : original.subPackets()) {
-            if (sub instanceof ClientboundSetEquipmentPacket equip) {
+            if (shouldDropOutgoingPacket(viewer, sub)) {
+                changed = true;
+                continue;
+            }
+            if (sub instanceof ClientboundPlayerInfoUpdatePacket infoPacket) {
+                ClientboundPlayerInfoUpdatePacket updated = rewritePlayerInfoPacket(viewer, infoPacket);
+                if (updated != infoPacket) {
+                    changed = true;
+                }
+                if (!updated.entries().isEmpty()) {
+                    rewritten.add(updated);
+                } else {
+                    changed = true;
+                }
+            } else if (sub instanceof ClientboundSetEquipmentPacket equip) {
                 ClientboundSetEquipmentPacket updated = rewriteEquipmentPacket(viewer, equip);
                 if (updated != equip) {
                     changed = true;
                 }
                 rewritten.add(updated);
             } else {
-                rewritten.add(sub);
+                Packet<? super ClientGamePacketListener> mobRewritten =
+                        MobDisguiseManager.rewriteOutgoingPacket(viewer, sub);
+                if (mobRewritten != sub) {
+                    changed = true;
+                }
+                rewritten.add(mobRewritten);
             }
         }
         return changed ? new ClientboundBundlePacket(rewritten) : original;
+    }
+
+    /**
+     * Synchronizes complete vanish visibility (entity despawn/spawn, TAB removal/restoration,
+     * and equipment) for {@code target} across all online viewers.
+     */
+    public static void syncVanishVisibilityForAll(MinecraftServer server, ServerPlayer target) {
+        if (server == null || target == null) {
+            return;
+        }
+        UUID targetId = target.getUUID();
+        boolean hiddenState = isVanishedOrPinFrozen(target);
+        ClientboundRemoveEntitiesPacket removeEntityPacket = new ClientboundRemoveEntitiesPacket(target.getId());
+        ClientboundPlayerInfoRemovePacket removeTabPacket = new ClientboundPlayerInfoRemovePacket(List.of(targetId));
+        ClientboundPlayerInfoUpdatePacket initTabPacket =
+                ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(List.of(target));
+
+        for (ServerPlayer viewer : server.getPlayerList().getPlayers()) {
+            if (viewer == target || viewer.connection == null) {
+                continue;
+            }
+            if (hiddenState && shouldHideVanishedFrom(viewer, target)) {
+                viewer.connection.send(removeEntityPacket);
+                viewer.connection.send(removeTabPacket);
+                removeTag(viewer, STAFF_TAGS.computeIfAbsent(viewer.getUUID(), k -> new ConcurrentHashMap<>()), targetId);
+            } else if (!hiddenState && !PunishmentManager.shouldHideFromTabForViewer(viewer, targetId)) {
+                viewer.connection.send(initTabPacket);
+            }
+        }
+        StaffCompat.refreshPlayerTracking(target);
+        syncEquipmentForAll(server, target);
+    }
+
+    /**
+     * Synchronizes all currently vanished/PIN-frozen players for a newly joined or promoted {@code viewer}.
+     */
+    public static void syncAllVanishedForViewer(MinecraftServer server, ServerPlayer viewer) {
+        if (server == null || viewer == null || viewer.connection == null) {
+            return;
+        }
+        if (!DutyManager.hasAnyVanished() && !PinGateManager.hasAnyFrozen()) {
+            return;
+        }
+        List<UUID> hiddenTabIds = new ArrayList<>();
+        ServerLevel viewerLevel = StaffCompat.getServerLevel(viewer);
+        for (ServerPlayer target : server.getPlayerList().getPlayers()) {
+            if (target == viewer) {
+                continue;
+            }
+            UUID targetId = target.getUUID();
+            if (!DutyManager.isVanished(targetId) && !PinGateManager.isFrozen(targetId)) {
+                continue;
+            }
+            if (shouldHideVanishedFrom(viewer, target)) {
+                hiddenTabIds.add(targetId);
+                viewer.connection.send(new ClientboundRemoveEntitiesPacket(target.getId()));
+            } else {
+                viewer.connection.send(ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(List.of(target)));
+                if (StaffCompat.getServerLevel(target) == viewerLevel) {
+                    viewer.connection.send(createRealEquipmentPacket(target));
+                }
+            }
+        }
+        if (!hiddenTabIds.isEmpty()) {
+            viewer.connection.send(new ClientboundPlayerInfoRemovePacket(hiddenTabIds));
+        }
     }
 
     public static void syncEquipmentForAll(MinecraftServer server, ServerPlayer target) {
@@ -375,30 +844,16 @@ public final class DisguiseManager {
             if (StaffCompat.getServerLevel(viewer) != targetLevel) {
                 continue;
             }
-            viewer.connection.send(shouldHideEquipmentFrom(viewer, target) ? emptyPacket : realPacket);
+            if (shouldHideVanishedFrom(viewer, target)) {
+                viewer.connection.send(emptyPacket);
+            } else {
+                viewer.connection.send(realPacket);
+            }
         }
     }
 
     public static void syncAllVanishedEquipmentForViewer(MinecraftServer server, ServerPlayer viewer) {
-        if (server == null || viewer == null || viewer.connection == null) {
-            return;
-        }
-        if (!DutyManager.hasAnyVanished() && !PinGateManager.hasAnyFrozen()) {
-            return;
-        }
-        ServerLevel viewerLevel = StaffCompat.getServerLevel(viewer);
-        for (ServerPlayer target : server.getPlayerList().getPlayers()) {
-            if (target == viewer || StaffCompat.getServerLevel(target) != viewerLevel) {
-                continue;
-            }
-            UUID targetId = target.getUUID();
-            if (!DutyManager.isVanished(targetId) && !PinGateManager.isFrozen(targetId)) {
-                continue;
-            }
-            viewer.connection.send(shouldHideEquipmentFrom(viewer, target)
-                    ? createEmptyEquipmentPacket(target.getId())
-                    : createRealEquipmentPacket(target));
-        }
+        syncAllVanishedForViewer(server, viewer);
     }
 
     private static ServerPlayer findPlayerByEntityId(ServerPlayer viewer, int entityId) {
@@ -437,24 +892,26 @@ public final class DisguiseManager {
     }
 
     private static Component computeTabDisplayName(ServerPlayer viewer, UUID targetUuid) {
-        StaffProfile profile = StaffProfileManager.get(targetUuid);
-        if (profile == null) {
-            // Regular player or Hidden OP -> NEVER altered in TAB (Pacifist also never touches TAB).
+        StaffProfile profile = StaffProfileManager.getActive(targetUuid);
+        if (profile == null || !profile.group().isModerationRole()) {
+            // Regular player, MEDIA role, or Hidden OP -> NEVER altered in TAB (Pacifist also never touches TAB).
             return null;
         }
 
         MinecraftServer server = StaffCompat.getServer(viewer);
+        StaffCoreConfig cfg = StaffCoreConfig.get();
         boolean onDuty = DutyManager.isOnDuty(targetUuid);
         boolean frozen = PinGateManager.isFrozen(targetUuid);
         boolean senior = StaffPermissions.canSeeRealIdentity(viewer, profile);
+        boolean staffViewer = senior || StaffPermissions.isModerOrAbove(viewer);
 
         // Case 1: ADMIN outside duty with random nickname mask enabled
         if (isAdminMaskedOutsideDuty(profile, targetUuid)
                 || (profile.group() == StaffGroup.ADMIN && profile.isReady() && !onDuty && !frozen
-                && StaffCoreConfig.get().maskAdminNameOutsideDuty)) {
+                && cfg.maskAdminNameOutsideDuty)) {
             String alias = ensureOutsideDutyAlias(server, targetUuid);
-            if (senior) {
-                return StaffStyle.seniorTabDisplay(profile, false, false, alias);
+            if (staffViewer) {
+                return StaffStyle.noAdminMaskedForStaff(profile, alias);
             }
             return StaffStyle.maskedAliasComponent(alias);
         }
@@ -465,14 +922,21 @@ public final class DisguiseManager {
             return null;
         }
 
-        if (senior) {
-            return StaffStyle.seniorTabDisplay(profile, onDuty, frozen || joiningModer, null);
+        boolean disguised = shouldDisguiseOnDuty(profile);
+        if (!disguised && cfg.respectExternalTab) {
+            return null;
         }
 
-        if (shouldDisguiseOnDuty(profile)) {
-            return StaffStyle.regularTabDisplay(profile.group());
+        if (senior || !disguised) {
+            return StaffStyle.onDutyDisplay(profile, frozen || joiningModer);
         }
-        return null;
+
+        String customDutyNick = ON_DUTY_CUSTOM_DISGUISES.get(targetUuid);
+        if (customDutyNick != null && !customDutyNick.isBlank()) {
+            return StaffStyle.maskedAliasComponent(customDutyNick);
+        }
+
+        return StaffStyle.regularTabDisplay(profile.group());
     }
 
     public static void refreshTabForAll(MinecraftServer server, ServerPlayer target) {
@@ -530,9 +994,13 @@ public final class DisguiseManager {
             StaffChatManager.setAdminChatMode(sender, false);
         }
 
-        StaffProfile profile = StaffProfileManager.get(sender);
-        if (profile == null) {
-            // Regular player or Hidden OP -> normal vanilla chat (Pacifist never adds chat prefix).
+        StaffProfile profile = StaffProfileManager.getActive(sender);
+        if (profile == null || !profile.group().isModerationRole()) {
+            // Regular player, MEDIA role, or Hidden OP -> normal vanilla chat (Pacifist never adds chat prefix).
+            return EventResult.pass();
+        }
+
+        if (StaffCoreConfig.get().respectExternalChat) {
             return EventResult.pass();
         }
 
@@ -544,7 +1012,7 @@ public final class DisguiseManager {
             Component regularLine = StaffStyle.maskedVanillaChat(alias, message);
             Component seniorLine = StaffStyle.seniorMaskedChat(profile, alias, message);
             for (ServerPlayer recipient : server.getPlayerList().getPlayers()) {
-                if (StaffPermissions.canSeeRealIdentity(recipient, sender)) {
+                if (StaffPermissions.isModerOrAbove(recipient) || StaffPermissions.canSeeRealIdentity(recipient, sender)) {
                     recipient.sendSystemMessage(seniorLine);
                 } else {
                     recipient.sendSystemMessage(regularLine);
@@ -556,7 +1024,10 @@ public final class DisguiseManager {
 
         // Case 2: MODER or ADMIN on duty with disguise enabled
         if (DutyManager.isOnDuty(sender) && shouldDisguiseOnDuty(profile)) {
-            Component regularLine = StaffStyle.regularDisguisedChat(profile.group(), message);
+            String customDutyNick = ON_DUTY_CUSTOM_DISGUISES.get(sender.getUUID());
+            Component regularLine = (customDutyNick != null && !customDutyNick.isBlank())
+                    ? StaffStyle.maskedVanillaChat(customDutyNick, message)
+                    : StaffStyle.regularDisguisedChat(profile.group(), message);
             Component seniorLine = StaffStyle.seniorDisguisedChat(profile, true, message);
             for (ServerPlayer recipient : server.getPlayerList().getPlayers()) {
                 if (StaffPermissions.canSeeRealIdentity(recipient, sender)) {
@@ -602,7 +1073,7 @@ public final class DisguiseManager {
                 }
 
                 // --- 1. Staff disguise / Admin outside-duty alias / Senior overhead tag ---
-                StaffProfile profile = StaffProfileManager.get(targetId);
+                StaffProfile profile = StaffProfileManager.getActive(targetId);
                 Component desiredStaffText = null;
                 if (profile != null) {
                     desiredStaffText = computeOverheadStaffTag(
@@ -664,13 +1135,30 @@ public final class DisguiseManager {
         }
 
         boolean senior = StaffPermissions.canSeeRealIdentity(viewer, target);
+        boolean staffViewer = senior || StaffPermissions.isModerOrAbove(viewer);
+
+        // Masked ADMIN outside duty (NO_ADMIN)
+        if (maskedOutsideDuty) {
+            String alias = ensureOutsideDutyAlias(server, targetId);
+            if (staffViewer) {
+                if (viewerLevel != StaffCompat.getServerLevel(target)
+                        || viewer.distanceToSqr(target) > seniorMaxDistSqr) {
+                    return null;
+                }
+                return StaffStyle.noAdminMaskedForStaff(profile, alias);
+            }
+            if (canSeeOverheadInDirectLos(viewer, target, viewerLevel, regularMaxDistSqr, STAFF_TAG_Y_OFFSET, true)) {
+                return StaffStyle.maskedAliasComponent(alias);
+            }
+            return null;
+        }
+
         if (senior) {
             if (viewerLevel != StaffCompat.getServerLevel(target)
                     || viewer.distanceToSqr(target) > seniorMaxDistSqr) {
                 return null;
             }
-            String alias = maskedOutsideDuty ? ensureOutsideDutyAlias(server, targetId) : null;
-            return StaffStyle.seniorTabDisplay(profile, onDuty, frozen, alias);
+            return StaffStyle.onDutyDisplay(profile, frozen);
         }
 
         // Non-senior viewer:
@@ -678,21 +1166,21 @@ public final class DisguiseManager {
             return null;
         }
 
-        if (maskedOutsideDuty) {
-            if (canSeeOverheadInDirectLos(viewer, target, viewerLevel, regularMaxDistSqr, STAFF_TAG_Y_OFFSET, true)) {
-                String alias = ensureOutsideDutyAlias(server, targetId);
-                return StaffStyle.maskedAliasComponent(alias);
-            }
-            return null;
-        }
-
-        if (onDuty && shouldDisguiseOnDuty(profile)) {
-            // While vanished/invisible, MODER & ADMIN tags are completely hidden from regular players.
+        if (onDuty) {
             if (DutyManager.isVanished(targetId) || target.isInvisible()) {
                 return null;
             }
             if (canSeeOverheadInDirectLos(viewer, target, viewerLevel, regularMaxDistSqr, STAFF_TAG_Y_OFFSET, true)) {
-                return StaffStyle.disguiseNameComponent(profile.group());
+                if (shouldDisguiseOnDuty(profile)) {
+                    String customDutyNick = ON_DUTY_CUSTOM_DISGUISES.get(targetId);
+                    if (customDutyNick != null && !customDutyNick.isBlank()) {
+                        return StaffStyle.maskedAliasComponent(customDutyNick);
+                    }
+                    return StaffStyle.disguiseNameComponent(profile.group());
+                }
+                if (!StaffCoreConfig.get().respectExternalTab) {
+                    return StaffStyle.onDutyDisplay(profile, false);
+                }
             }
         }
         return null;

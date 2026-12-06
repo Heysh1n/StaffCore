@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
+import com.hs1n.heynightlib.util.PathSecurity;
 import com.hs1n.staffcore.StaffCore;
 import com.hs1n.staffcore.audit.AuditCategory;
 import com.hs1n.staffcore.audit.StaffAuditManager;
@@ -21,18 +22,37 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.ItemSupplier;
 import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.item.AxeItem;
+import net.minecraft.world.item.BoatItem;
+import net.minecraft.world.item.BowItem;
+import net.minecraft.world.item.BucketItem;
+import net.minecraft.world.item.CrossbowItem;
+import net.minecraft.world.item.DispensibleContainerItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.MaceItem;
+import net.minecraft.world.item.MinecartItem;
+import net.minecraft.world.item.MobBucketItem;
+import net.minecraft.world.item.SolidBucketItem;
+import net.minecraft.world.item.SpawnEggItem;
+import net.minecraft.world.item.TridentItem;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.io.IOException;
@@ -45,17 +65,36 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntFunction;
 
 public final class PunishmentManager {
     public static final ResourceKey<Level> DEMORGAN_DIMENSION = StaffCompat.dimensionKey("staffcore", "demorgan");
     public static final double DEMORGAN_SPAWN_X = 0.5;
     public static final double DEMORGAN_SPAWN_Y = 64.0;
     public static final double DEMORGAN_SPAWN_Z = 0.5;
+    public static final double DEMORGAN_VOID_RESCUE_Y = -100.0;
+    private static final int DEMORGAN_PLATFORM_RADIUS = 4;
+    private static final int DEMORGAN_BEDROCK_Y = 63;
+    private static final long OWNER_MOB_SPAWN_BYPASS_WINDOW_MS = 500L;
+    private static final List<int[]> PLATFORM_SCAN_OFFSETS = buildRadialOffsets(DEMORGAN_PLATFORM_RADIUS);
+
+    private static final Set<String> DEMORGAN_TELEPORT_COMMANDS = Set.of(
+            "tp", "teleport", "tpa", "tpahere", "tpaccept", "tpyes", "tppos",
+            "home", "homes", "sethome", "spawn", "warp", "warps", "back",
+            "rtp", "wild", "mvtp", "execute", "spreadplayers"
+    );
+
+    private static final Set<String> DEMORGAN_ALLOWED_COMMANDS = Set.of(
+            "aa", "adminchat", "chat", "pin"
+    );
 
     private static final Gson GSON = new GsonBuilder()
             .setPrettyPrinting()
@@ -65,9 +104,12 @@ public final class PunishmentManager {
 
     private static final Map<UUID, DemorganRecord> DEMORGAN = new ConcurrentHashMap<>();
     private static final Map<UUID, ReturnPoint> PENDING_RELEASES = new ConcurrentHashMap<>();
+    private static final Map<UUID, ReturnPoint> ADMIN_TP_RETURN_POINTS = new ConcurrentHashMap<>();
     private static final Map<UUID, PacifistRecord> PACIFIST = new ConcurrentHashMap<>();
     private static final Map<UUID, Long> LAST_BORDER_WARN_MS = new ConcurrentHashMap<>();
+    private static volatile long lastOwnerMobSpawnBypassMs;
 
+    private static volatile Path storageDir;
     private static volatile Path demorganStoragePath;
     private static volatile Path pacifistsStoragePath;
     private static int tickCounter;
@@ -147,9 +189,12 @@ public final class PunishmentManager {
 
         Path dataDir = server.getWorldPath(LevelResource.ROOT)
                 .resolve("data")
-                .resolve("staffcore");
-        demorganStoragePath = dataDir.resolve("demorgan.json");
-        pacifistsStoragePath = dataDir.resolve("pacifists.json");
+                .resolve("staffcore")
+                .toAbsolutePath()
+                .normalize();
+        storageDir = dataDir;
+        demorganStoragePath = PathSecurity.resolveSafeChild(dataDir, "demorgan", ".json");
+        pacifistsStoragePath = PathSecurity.resolveSafeChild(dataDir, "pacifists", ".json");
 
         loadDemorgan();
         loadPacifists();
@@ -245,21 +290,26 @@ public final class PunishmentManager {
     }
 
     private static void writeAtomicJson(Path target, Object value, Type type) {
+        Path base = storageDir;
+        if (base == null || target == null) {
+            return;
+        }
         try {
-            Path parent = target.getParent();
+            Path safeTarget = PathSecurity.assertWithinDirectory(base, target);
+            Path parent = safeTarget.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+            Path tmp = PathSecurity.resolveSafeSiblingTemp(base, safeTarget);
             try (Writer writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
                 GSON.toJson(value, type, writer);
             }
             try {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                Files.move(tmp, safeTarget, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException atomicUnsupported) {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(tmp, safeTarget, StandardCopyOption.REPLACE_EXISTING);
             }
-        } catch (IOException e) {
+        } catch (IOException | SecurityException e) {
             StaffCore.LOGGER.error("Failed to save JSON to {}", target, e);
         }
     }
@@ -267,10 +317,34 @@ public final class PunishmentManager {
     public static synchronized void clear() {
         DEMORGAN.clear();
         PENDING_RELEASES.clear();
+        ADMIN_TP_RETURN_POINTS.clear();
         PACIFIST.clear();
         LAST_BORDER_WARN_MS.clear();
+        lastOwnerMobSpawnBypassMs = 0L;
+        storageDir = null;
         demorganStoragePath = null;
         pacifistsStoragePath = null;
+    }
+
+    public static void onPlayerQuit(ServerPlayer player) {
+        if (player != null) {
+            ADMIN_TP_RETURN_POINTS.remove(player.getUUID());
+            LAST_BORDER_WARN_MS.remove(player.getUUID());
+        }
+    }
+
+    private static List<int[]> buildRadialOffsets(int radius) {
+        List<int[]> offsets = new ArrayList<>();
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                offsets.add(new int[]{dx, dz});
+            }
+        }
+        offsets.sort(Comparator.comparingInt((int[] p) -> p[0] * p[0] + p[1] * p[1])
+                .thenComparingInt(p -> Math.abs(p[0]) + Math.abs(p[1]))
+                .thenComparingInt(p -> p[0])
+                .thenComparingInt(p -> p[1]));
+        return List.copyOf(offsets);
     }
 
     public static void configureDemorganLevel(MinecraftServer server) {
@@ -296,23 +370,127 @@ public final class PunishmentManager {
 
     /**
      * Generates a 9x9 bedrock starting platform centered at (0, 63, 0).
+     * Only clears initial air headroom when creating a brand-new bedrock tile so
+     * subsequent scans respect placed structures and use {@link #findSafePlatformSpot(ServerLevel)}.
      */
     private static void ensureSpawnPlatform(ServerLevel level) {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        for (int x = -4; x <= 4; x++) {
-            for (int z = -4; z <= 4; z++) {
-                pos.set(x, 63, z);
+        for (int x = -DEMORGAN_PLATFORM_RADIUS; x <= DEMORGAN_PLATFORM_RADIUS; x++) {
+            for (int z = -DEMORGAN_PLATFORM_RADIUS; z <= DEMORGAN_PLATFORM_RADIUS; z++) {
+                pos.set(x, DEMORGAN_BEDROCK_Y, z);
                 if (!level.getBlockState(pos).is(Blocks.BEDROCK)) {
                     level.setBlockAndUpdate(pos, Blocks.BEDROCK.defaultBlockState());
-                }
-                for (int y = 64; y <= 66; y++) {
-                    pos.set(x, y, z);
-                    if (!level.getBlockState(pos).isAir()) {
-                        level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+                    for (int y = DEMORGAN_BEDROCK_Y + 1; y <= DEMORGAN_BEDROCK_Y + 3; y++) {
+                        pos.set(x, y, z);
+                        if (!level.getBlockState(pos).isAir()) {
+                            level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+                        }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Pure column scanner for safe bedrock landing: inspects the top-most non-air block first;
+     * if it is not {@link Blocks#BEDROCK} (e.g. blocks or fluids stacked above), scans downward
+     * for an open {@link Blocks#BEDROCK} surface with 2 clear air blocks (and no fluid) directly above it.
+     *
+     * @return safe bedrock Y coordinate, or {@code -1} if this column has no open bedrock landing.
+     */
+    public static int findSafeBedrockSurfaceY(int topY, int minY, IntFunction<BlockState> stateAtY) {
+        if (stateAtY == null || topY < minY) {
+            return -1;
+        }
+        int highestOccupied = -1;
+        for (int y = topY; y >= minY; y--) {
+            BlockState state = stateAtY.apply(y);
+            if (isOccupiedOrFluid(state)) {
+                highestOccupied = y;
+                break;
+            }
+        }
+        if (highestOccupied < minY) {
+            return -1;
+        }
+        BlockState topState = stateAtY.apply(highestOccupied);
+        if (topState != null && topState.is(Blocks.BEDROCK)
+                && isClearAir(stateAtY.apply(highestOccupied + 1))
+                && isClearAir(stateAtY.apply(highestOccupied + 2))) {
+            return highestOccupied;
+        }
+        // Top of column is obstructed (blocks/fluids) -> scan down for an open bedrock pocket.
+        for (int y = highestOccupied - 1; y >= minY; y--) {
+            BlockState state = stateAtY.apply(y);
+            if (state != null && state.is(Blocks.BEDROCK)
+                    && isClearAir(stateAtY.apply(y + 1))
+                    && isClearAir(stateAtY.apply(y + 2))) {
+                return y;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isClearAir(BlockState state) {
+        return state == null || (state.isAir() && state.getFluidState().isEmpty());
+    }
+
+    private static boolean isOccupiedOrFluid(BlockState state) {
+        return state != null && (!state.isAir() || !state.getFluidState().isEmpty());
+    }
+
+    /**
+     * Finds a safe landing position on the Demorgan bedrock platform by scanning radially from (0, 0).
+     * Prefers columns whose topmost non-air block is open {@link Blocks#BEDROCK} with 2 clear air blocks above;
+     * if all columns have overhead blocks/fluids, falls back to any open bedrock pocket, and if the entire
+     * platform is buried, clears a safe 1x2 shaft at (0, 64..65, 0) above bedrock.
+     */
+    public static Vec3 findSafePlatformSpot(ServerLevel level) {
+        if (level == null) {
+            return new Vec3(DEMORGAN_SPAWN_X, DEMORGAN_SPAWN_Y, DEMORGAN_SPAWN_Z);
+        }
+        level.getChunk(0, 0);
+        ensureSpawnPlatform(level);
+        int topY = Math.min(StaffCompat.getMaxBuildY(level) - 3, 160);
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+
+        // Pass 1: prefer open-sky bedrock columns (top non-air block is BEDROCK with 2 air blocks above).
+        for (int[] offset : PLATFORM_SCAN_OFFSETS) {
+            int cx = offset[0];
+            int cz = offset[1];
+            int highestOccupied = -1;
+            for (int y = topY; y >= DEMORGAN_BEDROCK_Y; y--) {
+                cursor.set(cx, y, cz);
+                if (isOccupiedOrFluid(level.getBlockState(cursor))) {
+                    highestOccupied = y;
+                    break;
+                }
+            }
+            if (highestOccupied >= DEMORGAN_BEDROCK_Y) {
+                cursor.set(cx, highestOccupied, cz);
+                if (level.getBlockState(cursor).is(Blocks.BEDROCK)
+                        && isClearAir(level.getBlockState(cursor.set(cx, highestOccupied + 1, cz)))
+                        && isClearAir(level.getBlockState(cursor.set(cx, highestOccupied + 2, cz)))) {
+                    return new Vec3(cx + 0.5, highestOccupied + 1.0, cz + 0.5);
+                }
+            }
+        }
+
+        // Pass 2: top blocks obstructed -> scan downward & sideways across platform for open bedrock with 2 air blocks.
+        for (int[] offset : PLATFORM_SCAN_OFFSETS) {
+            int cx = offset[0];
+            int cz = offset[1];
+            int safeY = findSafeBedrockSurfaceY(topY, DEMORGAN_BEDROCK_Y, y -> level.getBlockState(cursor.set(cx, y, cz)));
+            if (safeY >= DEMORGAN_BEDROCK_Y) {
+                return new Vec3(cx + 0.5, safeY + 1.0, cz + 0.5);
+            }
+        }
+
+        // Emergency fallback: guarantee open 1x2 headroom at center above bedrock.
+        level.setBlockAndUpdate(new BlockPos(0, DEMORGAN_BEDROCK_Y, 0), Blocks.BEDROCK.defaultBlockState());
+        level.setBlockAndUpdate(new BlockPos(0, DEMORGAN_BEDROCK_Y + 1, 0), Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(new BlockPos(0, DEMORGAN_BEDROCK_Y + 2, 0), Blocks.AIR.defaultBlockState());
+        return new Vec3(DEMORGAN_SPAWN_X, DEMORGAN_SPAWN_Y, DEMORGAN_SPAWN_Z);
     }
 
     public static boolean isDemorganTabHidden() {
@@ -377,8 +555,167 @@ public final class PunishmentManager {
         }
     }
 
+    public static boolean isDemorganLevel(Level level) {
+        return level != null && DEMORGAN_DIMENSION.equals(level.dimension());
+    }
+
     public static boolean isInDemorganDimension(ServerPlayer player) {
         return player != null && DEMORGAN_DIMENSION.equals(StaffCompat.getServerLevel(player).dimension());
+    }
+
+    public static boolean isExplosionDamageInDemorgan(Entity entity, DamageSource source) {
+        if (entity == null || source == null) {
+            return false;
+        }
+        return isDemorganLevel(entity.level()) && source.is(DamageTypeTags.IS_EXPLOSION);
+    }
+
+    public static boolean isForbiddenDemorganItem(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        Item item = stack.getItem();
+        if (stack.is(ItemTags.BOATS) || stack.is(ItemTags.CHEST_BOATS)
+                || item instanceof BoatItem
+                || item instanceof MinecartItem
+                || item instanceof MobBucketItem
+                || item instanceof SolidBucketItem
+                || item instanceof SpawnEggItem
+                || item instanceof DispensibleContainerItem
+                || (item instanceof BucketItem && item != Items.BUCKET)) {
+            return true;
+        }
+        return item == Items.END_CRYSTAL
+                || item == Items.RESPAWN_ANCHOR
+                || item == Items.TNT
+                || item == Items.TNT_MINECART
+                || item == Items.MINECART
+                || item == Items.CHEST_MINECART
+                || item == Items.FURNACE_MINECART
+                || item == Items.HOPPER_MINECART
+                || item == Items.COMMAND_BLOCK_MINECART
+                || item == Items.FLINT_AND_STEEL
+                || item == Items.FIRE_CHARGE
+                || item == Items.LAVA_BUCKET
+                || item == Items.WATER_BUCKET
+                || item == Items.POWDER_SNOW_BUCKET
+                || item == Items.AXOLOTL_BUCKET
+                || item == Items.COD_BUCKET
+                || item == Items.SALMON_BUCKET
+                || item == Items.TROPICAL_FISH_BUCKET
+                || item == Items.PUFFERFISH_BUCKET
+                || item == Items.TADPOLE_BUCKET
+                || item == Items.ENDER_PEARL
+                || item == Items.CHORUS_FRUIT
+                || item == Items.SPLASH_POTION
+                || item == Items.LINGERING_POTION
+                || item == Items.BOW
+                || item == Items.CROSSBOW
+                || item == Items.TRIDENT;
+    }
+
+    public static boolean isDemorganBypassActor(ServerPlayer player) {
+        return player != null
+                && (StaffPermissions.isOwnerOrOp(player) || StaffPermissions.canBypassDemorganRestrictions(player));
+    }
+
+    public static void markOwnerDemorganSpawnBypass() {
+        lastOwnerMobSpawnBypassMs = System.currentTimeMillis();
+    }
+
+    public static boolean shouldBlockDemorganEntityAdd(Entity entity, Level level) {
+        if (entity == null || !isDemorganLevel(level)) {
+            return false;
+        }
+        if (entity instanceof Mob || entity instanceof EndCrystal) {
+            return (System.currentTimeMillis() - lastOwnerMobSpawnBypassMs) > OWNER_MOB_SPAWN_BYPASS_WINDOW_MS;
+        }
+        return false;
+    }
+
+    public static boolean isDemorganTeleportCommand(String rawCommand) {
+        String root = StaffAuditManager.extractRootCommand(rawCommand);
+        return !root.isEmpty() && DEMORGAN_TELEPORT_COMMANDS.contains(root.toLowerCase(Locale.ROOT));
+    }
+
+    public static boolean shouldBlockDemorganCommand(ServerPlayer player, String rawCommand) {
+        if (player == null) {
+            return false;
+        }
+        boolean inSentence = isInDemorganSentence(player.getUUID());
+        boolean inDimension = isInDemorganDimension(player);
+        if (!inSentence && !inDimension) {
+            return false;
+        }
+        if (StaffPermissions.isOwnerOrOp(player) || StaffPermissions.canBypassDemorganRestrictions(player)) {
+            return false;
+        }
+        String root = StaffAuditManager.extractRootCommand(rawCommand);
+        if (DEMORGAN_TELEPORT_COMMANDS.contains(root)) {
+            return true;
+        }
+        return inSentence && !DEMORGAN_ALLOWED_COMMANDS.contains(root);
+    }
+
+    public static boolean shouldBlockDemorganItem(ServerPlayer player, ItemStack stack) {
+        if (player == null || (!isInDemorganDimension(player) && !isInDemorganSentence(player.getUUID()))) {
+            return false;
+        }
+        if (isDemorganBypassActor(player)) {
+            if (stack != null && !stack.isEmpty()) {
+                Item item = stack.getItem();
+                if (item instanceof SpawnEggItem || item instanceof MobBucketItem || item == Items.END_CRYSTAL) {
+                    markOwnerDemorganSpawnBypass();
+                }
+            }
+            return false;
+        }
+        if (isForbiddenDemorganItem(stack)) {
+            player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.item_blocked"), true);
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean shouldBlockDemorganBlockPlace(ServerPlayer player, BlockState state) {
+        if (player == null || state == null || !isInDemorganDimension(player)) {
+            return false;
+        }
+        if (isDemorganBypassActor(player)) {
+            return false;
+        }
+        if (state.is(Blocks.TNT)
+                || state.is(Blocks.RESPAWN_ANCHOR)
+                || state.is(Blocks.POWDER_SNOW)
+                || state.is(Blocks.WATER)
+                || state.is(Blocks.LAVA)
+                || !state.getFluidState().isEmpty()) {
+            player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.item_blocked"), true);
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean shouldBlockDemorganBlockInteract(ServerPlayer player, BlockState targetState, ItemStack held) {
+        if (player == null || (!isInDemorganDimension(player) && !isInDemorganSentence(player.getUUID()))) {
+            return false;
+        }
+        if (shouldBlockDemorganItem(player, held)) {
+            return true;
+        }
+        if (isDemorganBypassActor(player)) {
+            return false;
+        }
+        if (targetState != null && targetState.is(Blocks.RESPAWN_ANCHOR)) {
+            player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.item_blocked"), true);
+            return true;
+        }
+        if (held != null && held.is(Items.END_CRYSTAL)
+                && targetState != null && (targetState.is(Blocks.OBSIDIAN) || targetState.is(Blocks.BEDROCK))) {
+            player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.item_blocked"), true);
+            return true;
+        }
+        return false;
     }
 
     public static boolean isInDemorganSentence(UUID uuid) {
@@ -399,7 +736,7 @@ public final class PunishmentManager {
 
     /**
      * Hard 200x200 boundary guard inside staffcore:demorgan for EVERY player (including OWNER & Hidden OP)
-     * so extra chunks are never generated outside |x| <= 100, |z| <= 100.
+     * so extra chunks are never generated outside |x| <= 100, |z| <= 100, plus void rescue at Y < -100.
      */
     public static boolean enforceDemorganBounds(ServerPlayer player) {
         if (player == null || !isInDemorganDimension(player)) {
@@ -412,30 +749,84 @@ public final class PunishmentManager {
 
         boolean outX = Math.abs(x) > limit;
         boolean outZ = Math.abs(z) > limit;
-        boolean fellIntoVoid = y < 1.0;
+        boolean fellIntoVoid = y < DEMORGAN_VOID_RESCUE_Y;
 
         if (!outX && !outZ && !fellIntoVoid) {
             return false;
         }
 
-        double safeLimit = Math.max(2.0, limit - 1.5);
-        double clampedX = fellIntoVoid ? DEMORGAN_SPAWN_X : Math.max(-safeLimit, Math.min(safeLimit, x));
-        double clampedY = fellIntoVoid ? DEMORGAN_SPAWN_Y : y;
-        double clampedZ = fellIntoVoid ? DEMORGAN_SPAWN_Z : Math.max(-safeLimit, Math.min(safeLimit, z));
-
         ServerLevel level = StaffCompat.getServerLevel(player);
-        ensureSpawnPlatform(level);
+        double targetX;
+        double targetY;
+        double targetZ;
+        if (fellIntoVoid) {
+            if (player.isPassenger()) {
+                player.stopRiding();
+            }
+            if (player.isFallFlying()) {
+                player.stopFallFlying();
+            }
+            Vec3 safeSpot = findSafePlatformSpot(level);
+            targetX = safeSpot.x;
+            targetY = safeSpot.y;
+            targetZ = safeSpot.z;
+        } else {
+            double safeLimit = Math.max(2.0, limit - 1.5);
+            targetX = Math.max(-safeLimit, Math.min(safeLimit, x));
+            targetY = y;
+            targetZ = Math.max(-safeLimit, Math.min(safeLimit, z));
+        }
+
         player.setDeltaMovement(Vec3.ZERO);
         player.resetFallDistance();
-        player.connection.teleport(clampedX, clampedY, clampedZ, player.getYRot(), player.getXRot());
+        player.connection.teleport(targetX, targetY, targetZ, player.getYRot(), player.getXRot());
 
         long now = System.currentTimeMillis();
         Long last = LAST_BORDER_WARN_MS.get(player.getUUID());
         if (last == null || now - last > 2_000L) {
             LAST_BORDER_WARN_MS.put(player.getUUID(), now);
-            player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.border_clamp"), true);
+            String msgKey = fellIntoVoid ? "staffcore.demorgan.void_rescue" : "staffcore.demorgan.border_clamp";
+            player.sendSystemMessage(StaffStyle.errorKey(player, msgKey), true);
         }
         return true;
+    }
+
+    /**
+     * Guaranteed cross-dimension teleport into {@code staffcore:demorgan} directly onto the top
+     * open bedrock surface with 2 clear air blocks above it — safely handles sleeping, riding,
+     * elytra gliding, creative/survival flight, and unloaded spawn chunks.
+     */
+    private static void teleportSafelyToDemorganPlatform(ServerPlayer player, ServerLevel demorganLevel, boolean disableSurvivalFlight) {
+        if (player == null || demorganLevel == null) {
+            return;
+        }
+        demorganLevel.getChunk(0, 0);
+        configureDemorganLevel(demorganLevel);
+        Vec3 safeSpot = findSafePlatformSpot(demorganLevel);
+
+        player.closeContainer();
+        if (player.isSleeping()) {
+            player.stopSleepInBed(true, true);
+        }
+        if (player.isPassenger()) {
+            player.stopRiding();
+        }
+        if (player.isFallFlying()) {
+            player.stopFallFlying();
+        }
+        if (disableSurvivalFlight && player.getAbilities().flying && !player.isCreative() && !player.isSpectator()) {
+            player.getAbilities().flying = false;
+            player.onUpdateAbilities();
+        }
+        player.setDeltaMovement(Vec3.ZERO);
+        player.resetFallDistance();
+
+        StaffCompat.teleportPlayer(player, demorganLevel, safeSpot.x, safeSpot.y, safeSpot.z, 0.0f, 0.0f);
+        player.setDeltaMovement(Vec3.ZERO);
+        player.resetFallDistance();
+        if (player.connection != null && player.distanceToSqr(safeSpot) > 1.0) {
+            player.connection.teleport(safeSpot.x, safeSpot.y, safeSpot.z, 0.0f, 0.0f);
+        }
     }
 
     public static boolean sendToDemorgan(
@@ -490,10 +881,7 @@ public final class PunishmentManager {
         DEMORGAN.put(targetId, rec);
         saveDemorgan();
 
-        target.closeContainer();
-        StaffCompat.teleportPlayer(target, demorganLevel, DEMORGAN_SPAWN_X, DEMORGAN_SPAWN_Y, DEMORGAN_SPAWN_Z, 0.0f, 0.0f);
-        target.setDeltaMovement(Vec3.ZERO);
-        target.resetFallDistance();
+        teleportSafelyToDemorganPlatform(target, demorganLevel, true);
 
         hidePrisonerInTab(server, targetId);
 
@@ -558,9 +946,31 @@ public final class PunishmentManager {
         return true;
     }
 
+    public static void saveAdminTpOrigin(UUID uuid, ReturnPoint origin) {
+        if (uuid != null && origin != null) {
+            ADMIN_TP_RETURN_POINTS.put(uuid, origin);
+        }
+    }
+
+    public static ReturnPoint consumeAdminTpOrigin(UUID uuid) {
+        return uuid == null ? null : ADMIN_TP_RETURN_POINTS.remove(uuid);
+    }
+
+    public static boolean hasAdminTpOrigin(UUID uuid) {
+        return uuid != null && ADMIN_TP_RETURN_POINTS.containsKey(uuid);
+    }
+
     public static boolean teleportToDemorgan(ServerPlayer player) {
+        return teleportToDemorganOrBack(player);
+    }
+
+    public static boolean teleportToDemorganOrBack(ServerPlayer player) {
         if (player == null) {
             return false;
+        }
+        UUID uuid = player.getUUID();
+        if (isInDemorganDimension(player) && !isInDemorganSentence(uuid) && hasAdminTpOrigin(uuid)) {
+            return returnFromDemorganTp(player);
         }
         MinecraftServer server = StaffCompat.getServer(player);
         ServerLevel demorganLevel = server.getLevel(DEMORGAN_DIMENSION);
@@ -568,10 +978,48 @@ public final class PunishmentManager {
             player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.dim_missing"));
             return false;
         }
-        configureDemorganLevel(demorganLevel);
-        StaffCompat.teleportPlayer(player, demorganLevel, DEMORGAN_SPAWN_X, DEMORGAN_SPAWN_Y, DEMORGAN_SPAWN_Z, 0.0f, 0.0f);
+        ServerLevel currentLevel = StaffCompat.getServerLevel(player);
+        if (!DEMORGAN_DIMENSION.equals(currentLevel.dimension())) {
+            saveAdminTpOrigin(uuid, new ReturnPoint(
+                    StaffCompat.dimensionToString(currentLevel.dimension()),
+                    player.getX(),
+                    player.getY(),
+                    player.getZ(),
+                    player.getYRot(),
+                    player.getXRot()
+            ));
+        }
+        teleportSafelyToDemorganPlatform(player, demorganLevel, false);
         player.sendSystemMessage(StaffStyle.successKey(player, "staffcore.demorgan.tp_self"));
         return true;
+    }
+
+    public static boolean returnFromDemorganTp(ServerPlayer player) {
+        if (player == null) {
+            return false;
+        }
+        UUID uuid = player.getUUID();
+        if (isInDemorganSentence(uuid)) {
+            player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.command_blocked"));
+            return false;
+        }
+        ReturnPoint saved = consumeAdminTpOrigin(uuid);
+        if (saved != null) {
+            teleportBackFromDemorgan(player, saved);
+            player.setDeltaMovement(Vec3.ZERO);
+            player.resetFallDistance();
+            player.sendSystemMessage(StaffStyle.successKey(player, "staffcore.demorgan.tp_back"));
+            return true;
+        }
+        if (isInDemorganDimension(player)) {
+            StaffCompat.teleportToRespawnOrWorldSpawn(player);
+            player.setDeltaMovement(Vec3.ZERO);
+            player.resetFallDistance();
+            player.sendSystemMessage(StaffStyle.successKey(player, "staffcore.demorgan.tp_back"));
+            return true;
+        }
+        player.sendSystemMessage(StaffStyle.errorKey(player, "staffcore.demorgan.no_return_point"));
+        return false;
     }
 
     private static void teleportBackFromDemorgan(ServerPlayer player, ReturnPoint point) {
@@ -693,6 +1141,165 @@ public final class PunishmentManager {
         return true;
     }
 
+    public static boolean isPacifistMeleeWeapon(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        Item item = stack.getItem();
+        return stack.is(ItemTags.SWORDS)
+                || stack.is(ItemTags.AXES)
+                || item instanceof AxeItem
+                || item instanceof MaceItem
+                || item instanceof TridentItem
+                || item == Items.MACE
+                || item == Items.TRIDENT;
+    }
+
+    public static boolean isPacifistRangedWeapon(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        Item item = stack.getItem();
+        return item == Items.BOW
+                || item == Items.CROSSBOW
+                || item == Items.TRIDENT
+                || item == Items.SNOWBALL
+                || item == Items.EGG
+                || item == Items.SPLASH_POTION
+                || item == Items.LINGERING_POTION
+                || item instanceof BowItem
+                || item instanceof CrossbowItem
+                || item instanceof TridentItem;
+    }
+
+    public static boolean shouldBlockPacifistMeleeAttack(ServerPlayer attacker, ServerPlayer victim) {
+        if (attacker == null || victim == null || attacker.getUUID().equals(victim.getUUID())) {
+            return false;
+        }
+        if (isPacifist(attacker) || isPacifist(victim)) {
+            attacker.sendSystemMessage(StaffStyle.errorKey(attacker, "staffcore.pacifist.pvp_blocked"), true);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Blocks Pacifist ranged/throwable weapon usage when aimed at or used near another player
+     * (and prevents targeting a Pacifist player with ranged weapons).
+     */
+    public static boolean shouldBlockPacifistRangedUse(ServerPlayer actor, ItemStack held) {
+        if (actor == null || !isPacifistRangedWeapon(held)) {
+            return false;
+        }
+        boolean actorPacifist = isPacifist(actor);
+        Item item = held.getItem();
+        boolean isAreaPotion = item == Items.SPLASH_POTION || item == Items.LINGERING_POTION;
+
+        if (isAreaPotion) {
+            double radius = StaffCoreConfig.get().pacifistHazardRadius;
+            if (actorPacifist && isAnyOtherPlayerNearby(actor, actor.position(), radius)) {
+                actor.sendSystemMessage(StaffStyle.errorKey(actor, "staffcore.pacifist.pvp_blocked"), true);
+                return true;
+            }
+            if (!actorPacifist && isAnyPacifistNearby(actor, actor.position(), radius)) {
+                actor.sendSystemMessage(StaffStyle.errorKey(actor, "staffcore.pacifist.pvp_blocked"), true);
+                return true;
+            }
+        }
+
+        ServerPlayer aimed = findAimedPlayer(actor, 48.0);
+        if (aimed != null && (actorPacifist || isPacifist(aimed))) {
+            actor.sendSystemMessage(StaffStyle.errorKey(actor, "staffcore.pacifist.pvp_blocked"), true);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Intercepts projectile impacts (arrows, tridents, snowballs, eggs, splash/lingering potions)
+     * BEFORE damage or knockback is applied when either shooter or target is a Pacifist.
+     */
+    public static boolean shouldBlockPacifistProjectileHit(Projectile projectile, HitResult hitResult) {
+        if (projectile == null || hitResult == null) {
+            return false;
+        }
+        Entity owner = projectile.getOwner();
+        if (!(owner instanceof ServerPlayer attacker)) {
+            return false;
+        }
+        boolean attackerPacifist = isPacifist(attacker);
+
+        if (hitResult instanceof EntityHitResult entityHit && entityHit.getEntity() instanceof ServerPlayer victim) {
+            if (!attacker.getUUID().equals(victim.getUUID()) && (attackerPacifist || isPacifist(victim))) {
+                attacker.sendSystemMessage(StaffStyle.errorKey(attacker, "staffcore.pacifist.pvp_blocked"), true);
+                return true;
+            }
+        }
+
+        if (projectile instanceof ItemSupplier thrown) {
+            ItemStack item = thrown.getItem();
+            if (item.is(Items.SPLASH_POTION) || item.is(Items.LINGERING_POTION)) {
+                Vec3 impact = hitResult.getLocation();
+                double splashGuardRadius = 5.0;
+                if (attackerPacifist && isAnyOtherPlayerNearby(attacker, impact, splashGuardRadius)) {
+                    attacker.sendSystemMessage(StaffStyle.errorKey(attacker, "staffcore.pacifist.pvp_blocked"), true);
+                    return true;
+                }
+                if (!attackerPacifist && isAnyPacifistNearby(attacker, impact, splashGuardRadius)) {
+                    attacker.sendSystemMessage(StaffStyle.errorKey(attacker, "staffcore.pacifist.pvp_blocked"), true);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static ServerPlayer findAimedPlayer(ServerPlayer actor, double maxDistance) {
+        ServerLevel level = StaffCompat.getServerLevel(actor);
+        Vec3 eye = actor.getEyePosition();
+        Vec3 look = actor.getLookAngle().normalize();
+        double maxDistSqr = maxDistance * maxDistance;
+        ServerPlayer closest = null;
+        double closestDistSqr = maxDistSqr;
+
+        for (ServerPlayer other : level.players()) {
+            if (other.getUUID().equals(actor.getUUID()) || other.isSpectator()) {
+                continue;
+            }
+            Vec3 targetCenter = other.getBoundingBox().getCenter();
+            Vec3 toTarget = targetCenter.subtract(eye);
+            double distSqr = toTarget.lengthSqr();
+            if (distSqr > closestDistSqr || distSqr < 1.0e-4) {
+                continue;
+            }
+            double proj = toTarget.dot(look);
+            if (proj <= 0.0) {
+                continue;
+            }
+            // Perpendicular distance from look ray to target center
+            double perpSqr = distSqr - proj * proj;
+            if (perpSqr <= 1.6 * 1.6) {
+                closest = other;
+                closestDistSqr = distSqr;
+            }
+        }
+        return closest;
+    }
+
+    private static boolean isAnyPacifistNearby(ServerPlayer actor, Vec3 center, double radius) {
+        ServerLevel level = StaffCompat.getServerLevel(actor);
+        double maxDistSqr = radius * radius;
+        for (ServerPlayer other : level.players()) {
+            if (other.getUUID().equals(actor.getUUID()) || other.isSpectator()) {
+                continue;
+            }
+            if (isPacifist(other) && other.position().distanceToSqr(center) <= maxDistSqr) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean isPvpBlockedByPacifist(ServerPlayer victim, DamageSource source) {
         if (victim == null || source == null) {
             return false;
@@ -799,9 +1406,10 @@ public final class PunishmentManager {
             } else {
                 ServerLevel demorganLevel = server.getLevel(DEMORGAN_DIMENSION);
                 if (demorganLevel != null) {
-                    configureDemorganLevel(demorganLevel);
                     if (!isInDemorganDimension(player)) {
-                        StaffCompat.teleportPlayer(player, demorganLevel, DEMORGAN_SPAWN_X, DEMORGAN_SPAWN_Y, DEMORGAN_SPAWN_Z, 0.0f, 0.0f);
+                        teleportSafelyToDemorganPlatform(player, demorganLevel, true);
+                    } else {
+                        configureDemorganLevel(demorganLevel);
                     }
                 }
                 hidePrisonerInTab(server, uuid);
@@ -816,8 +1424,7 @@ public final class PunishmentManager {
         MinecraftServer server = StaffCompat.getServer(player);
         ServerLevel demorganLevel = server.getLevel(DEMORGAN_DIMENSION);
         if (demorganLevel != null) {
-            configureDemorganLevel(demorganLevel);
-            StaffCompat.teleportPlayer(player, demorganLevel, DEMORGAN_SPAWN_X, DEMORGAN_SPAWN_Y, DEMORGAN_SPAWN_Z, 0.0f, 0.0f);
+            teleportSafelyToDemorganPlatform(player, demorganLevel, true);
         }
     }
 
@@ -862,8 +1469,7 @@ public final class PunishmentManager {
                 }
             } else if (player != null) {
                 if (demorganLevel != null && !isInDemorganDimension(player)) {
-                    configureDemorganLevel(demorganLevel);
-                    StaffCompat.teleportPlayer(player, demorganLevel, DEMORGAN_SPAWN_X, DEMORGAN_SPAWN_Y, DEMORGAN_SPAWN_Z, 0.0f, 0.0f);
+                    teleportSafelyToDemorganPlatform(player, demorganLevel, true);
                 }
                 long remaining = rec.expiresAtEpochMs - now;
                 player.sendSystemMessage(

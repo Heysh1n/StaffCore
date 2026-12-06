@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "staffcore:item/icon_owner_ruby_crown"
+  }
+}

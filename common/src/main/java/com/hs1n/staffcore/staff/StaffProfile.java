@@ -12,7 +12,13 @@ public final class StaffProfile {
     public String uuid;
     public String realName;
     public String groupId;
-    public String pinHash;
+    /**
+     * Marked {@code transient} so default Gson/Java serialization can NEVER leak PIN credentials
+     * to logs, client packets, or external APIs. Persisted exclusively via {@link StaffProfileManager}.
+     */
+    public transient String pinHash;
+    public transient String pinSalt;
+    public boolean active = true;
     public int onboardingStage;
     public long cooldownUntilEpochMs;
     public boolean cooldownBypassed;
@@ -27,6 +33,8 @@ public final class StaffProfile {
         this.realName = realName;
         this.groupId = group.name();
         this.pinHash = "";
+        this.pinSalt = "";
+        this.active = true;
         this.onboardingStage = STAGE_PENDING_PIN_SETUP;
         this.cooldownUntilEpochMs = 0L;
         this.cooldownBypassed = false;
@@ -59,6 +67,10 @@ public final class StaffProfile {
         return onboardingStage == STAGE_READY;
     }
 
+    public boolean isActiveStaff() {
+        return active;
+    }
+
     public boolean hasPin() {
         return pinHash != null && !pinHash.isBlank();
     }
@@ -77,5 +89,18 @@ public final class StaffProfile {
             case STAGE_READY -> "READY";
             default -> "UNKNOWN(" + onboardingStage + ")";
         };
+    }
+
+    @Override
+    public String toString() {
+        // Never include pinHash or pinSalt in log/string output.
+        return "StaffProfile{"
+                + "uuid='" + uuid + '\''
+                + ", realName='" + realName + '\''
+                + ", groupId='" + groupId + '\''
+                + ", active=" + active
+                + ", stage=" + stageName()
+                + ", hasPin=" + hasPin()
+                + '}';
     }
 }

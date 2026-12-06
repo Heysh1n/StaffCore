@@ -7,19 +7,19 @@ import java.util.Locale;
 public enum ColorTheme {
     DARK_RED(
             "#C62828", "#B0BEC5", "#FF8A80", "#66BB6A", "#EF5350", "#FF5252",
-            "#E53935", "#FF6F00", "#B71C1C"
+            "#E040FB", "#E53935", "#FF6F00", "#B71C1C"
     ),
     CYBER_BLUE(
             "#00B0FF", "#90CAF9", "#80D8FF", "#00E676", "#FF5252", "#40C4FF",
-            "#00E5FF", "#2979FF", "#7C4DFF"
+            "#EA80FC", "#00E5FF", "#2979FF", "#7C4DFF"
     ),
     GOLD_CLASSIC(
             "#FFC107", "#FFE082", "#FFF59D", "#81C784", "#FF5252", "#FFB300",
-            "#FFD54F", "#FFA000", "#E53935"
+            "#CE93D8", "#FFD54F", "#FFA000", "#E53935"
     ),
     CUSTOM(
             "#C62828", "#B0BEC5", "#FF8A80", "#66BB6A", "#EF5350", "#FF5252",
-            "#E53935", "#FF6F00", "#B71C1C"
+            "#E040FB", "#E53935", "#FF6F00", "#B71C1C"
     );
 
     public final String primaryHex;
@@ -28,6 +28,7 @@ public enum ColorTheme {
     public final String successHex;
     public final String errorHex;
     public final String staffChatHex;
+    public final String mediaHex;
     public final String moderHex;
     public final String adminHex;
     public final String ownerHex;
@@ -39,6 +40,7 @@ public enum ColorTheme {
             String successHex,
             String errorHex,
             String staffChatHex,
+            String mediaHex,
             String moderHex,
             String adminHex,
             String ownerHex
@@ -49,6 +51,7 @@ public enum ColorTheme {
         this.successHex = successHex;
         this.errorHex = errorHex;
         this.staffChatHex = staffChatHex;
+        this.mediaHex = mediaHex;
         this.moderHex = moderHex;
         this.adminHex = adminHex;
         this.ownerHex = ownerHex;
@@ -59,6 +62,7 @@ public enum ColorTheme {
             return primaryHex;
         }
         return switch (group) {
+            case MEDIA -> mediaHex;
             case MODER -> moderHex;
             case ADMIN -> adminHex;
             case OWNER -> ownerHex;

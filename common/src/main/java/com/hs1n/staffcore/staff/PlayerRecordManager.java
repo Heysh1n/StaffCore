@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
+import com.hs1n.heynightlib.util.PathSecurity;
 import com.hs1n.staffcore.StaffCore;
 import com.hs1n.staffcore.compat.StaffCompat;
 import net.minecraft.server.MinecraftServer;
@@ -35,6 +36,7 @@ public final class PlayerRecordManager {
     private static final Type RECORD_LIST_TYPE = new TypeToken<List<PlayerRecord>>() {}.getType();
 
     private static final Map<UUID, PlayerRecord> RECORDS = new ConcurrentHashMap<>();
+    private static volatile Path storageDir;
     private static volatile Path storagePath;
 
     public static final class NameEntry {
@@ -76,10 +78,12 @@ public final class PlayerRecordManager {
 
     public static synchronized void load(MinecraftServer server) {
         RECORDS.clear();
-        storagePath = server.getWorldPath(LevelResource.ROOT)
+        storageDir = server.getWorldPath(LevelResource.ROOT)
                 .resolve("data")
                 .resolve("staffcore")
-                .resolve("player_history.json");
+                .toAbsolutePath()
+                .normalize();
+        storagePath = PathSecurity.resolveSafeChild(storageDir, "player_history", ".json");
 
         if (!Files.exists(storagePath)) {
             save();
@@ -109,34 +113,37 @@ public final class PlayerRecordManager {
     }
 
     public static synchronized void save() {
+        Path base = storageDir;
         Path target = storagePath;
-        if (target == null) {
+        if (base == null || target == null) {
             return;
         }
         try {
-            Path parent = target.getParent();
+            Path safeTarget = PathSecurity.assertWithinDirectory(base, target);
+            Path parent = safeTarget.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
             List<PlayerRecord> snapshot = new ArrayList<>(RECORDS.values());
             snapshot.sort(Comparator.comparing(r -> r.lastName == null ? "" : r.lastName, String.CASE_INSENSITIVE_ORDER));
 
-            Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+            Path tmp = PathSecurity.resolveSafeSiblingTemp(base, safeTarget);
             try (Writer writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
                 GSON.toJson(snapshot, RECORD_LIST_TYPE, writer);
             }
             try {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                Files.move(tmp, safeTarget, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException atomicUnsupported) {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(tmp, safeTarget, StandardCopyOption.REPLACE_EXISTING);
             }
-        } catch (IOException e) {
+        } catch (IOException | SecurityException e) {
             StaffCore.LOGGER.error("Failed to save player records to {}", target, e);
         }
     }
 
     public static synchronized void clear() {
         RECORDS.clear();
+        storageDir = null;
         storagePath = null;
     }
 
