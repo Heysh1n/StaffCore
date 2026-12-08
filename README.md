@@ -57,10 +57,10 @@
 <p><img src="https://i.imgur.com/O3GSUy9.png" alt="Dependencies"></p>
 
 <p>
-  <a href="https://modrinth.com/mod/heynightlib"><img src="https://i.imgur.com/PE97aWD.png" alt="HeyNightLib" width="96" height="96"></a>
+  <a href="https://github.com/hey-night/HeyNightLib"><img src="https://i.imgur.com/PE97aWD.png" alt="HeyNightLib" width="96" height="96"></a>
 </p>
 
-- **HeyNightLib** (`>= 1.0.0`) — [Modrinth](https://modrinth.com/mod/heynightlib) (Required)
-- **Architectury API** (`>= 13.0.0`) — [Modrinth](https://modrinth.com/mod/architectury-api) (Required)
-- **Fabric API** — [Modrinth](https://modrinth.com/mod/fabric-api) (Required on Fabric)
-- **LuckPerms** — [Modrinth](https://modrinth.com/plugin/luckperms) (Optional)
+- **HeyNightLib** (`>= 1.0.0`) — [Github](https://github.com/hey-night/HeyNightLib)
+- **Architectury API** (`>= 13.0.0`) — [Github](https://github.com/architectury/architectury-api)
+- **Fabric API** — [Github](github.com/FabricMC/fabric-api) (Requirged on Fabric)
+- **LuckPerms** — [Github](https://github.com/LuckPerms/LuckPerms) (Optional)
